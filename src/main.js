@@ -89,6 +89,16 @@ function logError(kind, err) {
     fs.appendFileSync(path.join(app.getPath('userData'), 'error.log'), line);
   } catch (_) {}
 }
+// 对话进程的收尾记录（run.log）：关闭输入、进程退出时还有哪些后台任务、各是什么状态。
+// 「后台任务被莫名结束」「消息明明能发却排队」这类问题，靠它直接查到当时的真实情况；超过 1 MB 从头写
+function logRun(sessionId, run, what) {
+  try {
+    const f = path.join(app.getPath('userData'), 'run.log');
+    try { if (fs.statSync(f).size > 1 << 20) fs.writeFileSync(f, ''); } catch (_) {}
+    const tasks = [...run.tasks.entries()].map(([id, t]) => `${id}:${t.type || '?'}:${t.status || (t.running ? 'running' : 'done')}`).join(' ');
+    fs.appendFileSync(f, `${new Date().toISOString()} ${String(sessionId).slice(0, 8)} ${what} | 输入${run.inputClosed ? '已关' : '开着'} 提问${run.asks.size} 任务[${tasks}]\n`);
+  } catch (_) {}
+}
 process.on('uncaughtException', (err) => {
   logError('uncaughtException', err);
   if (BENIGN_ERR.test(String(err && err.message))) return;
@@ -405,13 +415,28 @@ async function runClaude({ sessionId, claudeId, isNew, fork, prompt, model, effo
   const stream = await conn.execStream(cmd, input, interactive);
   const run = { perm: PERM_MODES[perm] ? perm : 'auto', conn, stream, pid: null, startedAt: null, startedLocal: 0, names: new Set(), stopped: false, claudeSid: null, tasks: new Map(), asks: new Map(), interactive, inputClosed: !interactive };
   run.write = (obj) => { if (!run.inputClosed) stream.write(JSON.stringify(obj) + '\n'); };
-  // 一轮结束（且没有在跑的后台任务、没有等待回答的提问）时关闭输入，Claude 处理完就退出
+  // 一轮结束（且没有在跑的后台任务、没有等待回答的提问）时关闭输入，Claude 处理完就退出。
+  // 不在一轮结束的那一刻就关：子助手会先报一次「完成」、过一会儿又接着干（自己开的后台命令结束时被叫醒），
+  // 刚好卡在这个空当关掉的话，这时发的消息写不进去只能排队，还没干完的后台活也会随进程退出被带走。
+  // 所以等后台任务安静下来（一段时间没有任何任务动静）再确认一次；这期间发来的消息照常写进去，关闭作废。
+  const CLOSE_QUIET_MS = 15000;
+  run.lastTaskAt = 0;
+  run.closeTimer = null;
   run.maybeCloseInput = () => {
-    if (run.inputClosed || run.asks.size) return;
-    if ([...run.tasks.values()].some((t) => t.running)) return;
-    run.inputClosed = true;
-    stream.end();
+    clearTimeout(run.closeTimer);
+    const check = () => {
+      run.closeTimer = null;
+      if (run.inputClosed || run.stopped || run.asks.size) return;
+      if ([...run.tasks.values()].some((t) => t.running)) return;
+      const quiet = Date.now() - run.lastTaskAt;
+      if (quiet < CLOSE_QUIET_MS) { run.closeTimer = setTimeout(check, CLOSE_QUIET_MS - quiet + 50); return; }
+      run.inputClosed = true;
+      logRun(sessionId, run, '后台安静了，关闭输入');
+      stream.end();
+    };
+    run.closeTimer = setTimeout(check, CLOSE_QUIET_MS);
   };
+  run.cancelClose = () => { clearTimeout(run.closeTimer); run.closeTimer = null; };
   runs.set(sessionId, run);
   const emit = (ev) => send('claude:event', { sessionId, ev });
   // 这一轮输出了多少 token（和终端的算法一样：思考用 Claude 报的估算，文字和操作按字符数 ÷ 4，写完一条换成真实数）。最多每 150 毫秒报一次
@@ -459,14 +484,17 @@ async function runClaude({ sessionId, claudeId, isNew, fork, prompt, model, effo
     }
     // 后台任务：后台运行的命令（local_bash）和派出的助手（local_agent）
     if (d.type === 'system' && /^task_/.test(d.subtype || '')) {
+      run.lastTaskAt = Date.now();
       if (d.task_id) {
         const t = run.tasks.get(d.task_id) || { type: d.task_type || null, outputFile: null, running: true };
         if (d.task_type) t.type = d.task_type;
         if (d.output_file) t.outputFile = d.output_file;
         const st = d.status || (d.patch && d.patch.status);
         // 结束过的任务（比如子助手）可能又被叫起来接着干：开始 / 进展 / 状态回到运行中，都算重新在跑
-        if (st) t.running = /^(running|pending|started)$/i.test(st);
+        // 暂停（paused）的任务之后还会接着跑，也算在跑；只有完成 / 失败 / 被停 / 被杀才算结束
+        if (st) t.running = !/^(completed|failed|stopped|killed|cancelled|canceled|error|done)$/i.test(st);
         else if (d.subtype === 'task_started' || d.subtype === 'task_progress') t.running = true;
+        t.status = st || (t.running ? 'running' : t.status) || null;
         run.tasks.set(d.task_id, t);
       }
       const u = d.usage || null;
@@ -636,6 +664,8 @@ async function runClaude({ sessionId, claudeId, isNew, fork, prompt, model, effo
   stream.stderr.on('data', (d) => (stderr += d.toString('utf8')));
   stream.on('close', async (code) => {
     if (run.forceEnded) return; // 停止时连接没有回音，已经强行收尾过了
+    if (run.cancelClose) run.cancelClose();
+    if ([...run.tasks.values()].some((t) => t.running)) logRun(sessionId, run, `进程退出时还有后台任务没结束（退出码 ${code}${run.stopped ? '，用户停止' : ''}）`);
     if (buf) handleLine(buf);
     if (run.startedAt) {
       // 修改时间晚于「现在」的（相机、别的机器拷来的文件时钟不对）不算本轮的；startedAt 是服务器时钟，按本机经过的时间推算服务器的现在
@@ -1047,7 +1077,11 @@ ipcMain.handle('tmux:detach', async (_e, sessionId, opts) => {
 // （wrap 在后面才定义，这里不能用）
 ipcMain.handle('claude:input', (_e, { sessionId, prompt }) => {
   const run = runs.get(sessionId);
-  if (!run || !run.interactive || run.inputClosed || run.stopped) return { ok: false, message: '这一轮已经结束' };
+  if (!run || !run.interactive || run.inputClosed || run.stopped) {
+    if (run) logRun(sessionId, run, '消息写不进去（输入已关闭）');
+    return { ok: false, message: '这一轮已经结束' };
+  }
+  if (run.cancelClose) run.cancelClose();
   run.write({ type: 'user', message: { role: 'user', content: String(prompt) } });
   return { ok: true };
 });
