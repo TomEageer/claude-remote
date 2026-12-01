@@ -1,5 +1,13 @@
 # Changelog · 更新日志
 
+## 1.10.2 — 2026-12-01
+
+### Fixes · 修复
+- When the reply had finished and Claude was only waiting for a background agent, a new message was queued instead of being handed to Claude right away; in the same situation unfinished background work could be cut off. The app now waits until background tasks have been quiet for a while before closing Claude's input, and messages sent meanwhile go straight in
+  回复已经结束、只是在等后台子助手时，新发的消息却去排队，要等子助手全部干完才发出；同样的情况下，没干完的后台活还可能被一起带走。现在要等后台安静一段时间才收尾，这期间发的消息直接交给 Claude
+- A record of how each reply process ended (run.log in the app data folder) to diagnose this kind of problem
+  新增收尾记录（软件数据目录里的 run.log），记下每次收尾时后台任务的状态，方便排查这类问题
+
 ## 1.10.1 — 2026-11-27
 
 ### Changes · 调整
