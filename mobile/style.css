@@ -669,3 +669,64 @@ button.step:active { background: var(--bubble); }
 .m-done { align-self: center; font-size: 12px; font-variant-numeric: tabular-nums; }
 .m-recap { margin-top: 10px; padding-left: 12px; border-left: 2px solid var(--line); color: var(--text-3); font-size: 13.5px; line-height: 1.65; }
 .m-recap b { margin-right: 8px; color: var(--text); font-weight: 500; }
+
+/* ---------- 横屏大屏（电脑浏览器、iPad 横放）：布局和电脑客户端一样 ----------
+   左栏常驻 300px、顶栏 49px 靠左标题、消息区居中 790px、14px 字号、鼠标悬停有反馈；弹窗改成居中的小窗。手机竖屏不受影响 */
+@media (min-width: 900px) {
+  :root[data-ui="slate"] { --drawer: #eceef0; --msg-fs: 14px; }
+  :root[data-ui="slate"][data-theme="dark"] { --drawer: #2a2b2f; }
+  @media (prefers-color-scheme: dark) { :root[data-ui="slate"]:not([data-theme="light"]) { --drawer: #2a2b2f; } }
+  body { -webkit-user-select: text; user-select: text; }
+  #app { left: 300px; }
+  .scrim, #b-menu { display: none !important; }
+  /* 左栏挂在 #app 里面（#app 有 will-change: transform，里面的 fixed 以它为准），所以往左挪回窗口边上 */
+  .drawer { left: -300px; width: 300px; transform: none !important; transition: none; z-index: 5; border-right: 1px solid var(--line); padding-top: 0; }
+  .dh { padding: 12px 14px 8px; }
+  .dh b { font-size: 17px; }
+  .dsearch, .dsrv, .dnew { margin-left: 10px; margin-right: 10px; }
+  .dsearch { height: 36px; border-radius: 9px; }
+  .dsearch input { font-size: 14px; }
+  .dh { order: -2; }
+  .dh b { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  /* 「新对话」像客户端一样是顶部的一行，不是浮在底部的按钮 */
+  .dnew { order: -1; position: static !important; inset: auto !important; width: auto; height: 36px; margin: 0 10px 6px; padding: 0 11px; border-radius: 9px; font-size: 14px; font-weight: 400; color: var(--text); background: transparent !important; box-shadow: none !important; border: 0 !important; transform: none !important; opacity: 1 !important; }
+  .dlist { padding: 0 10px 12px; }
+  .ditem { min-height: 36px; padding: 4px 6px 4px 11px; border-radius: 9px; }
+  .ditem .t b { font-size: 14px; }
+  .ditem .t span { font-size: 12px; }
+  .ditem .mk { width: 24px; height: 24px; opacity: 0; transition: opacity .15s; }
+  .ditem:hover .mk, .ditem .mk.on-todo, .ditem .mk.on-done { opacity: 1; }
+  .dsec .dsh { font-size: 13px; }
+  .dhit b { font-size: 14px; }
+  .top { height: 49px; padding: 0 12px 0 20px; border-bottom: 1px solid var(--line); }
+  .top .ttl { justify-content: flex-start; }
+  .top .ttl button { padding: 4px 8px; margin-left: -8px; font-size: 14px; font-weight: 500; }
+  .top .ib { width: 34px; height: 34px; border-radius: 9px; border: 0 !important; background: transparent; box-shadow: none !important; }
+  .dnew svg.i { color: var(--text-2); }
+  .thread { max-width: 790px; padding: 24px 0 28px; }
+  .m-user .bubble { border-radius: 16px; padding: 10px 16px; max-width: 75%; }
+  .md h1, .md h2, .md h3 { font-size: 16px; }
+  .composer { padding: 6px 24px 14px; }
+  .cbox { max-width: 795px; border-radius: 16px; }
+  .cbox textarea { font-size: 14.5px; }
+  .tobottom { right: 0; }
+  .home h1 { font-size: 28px; }
+  /* 子页面（设置、文件、用量）只盖住右边，左栏还在 */
+  .page { left: 300px; box-shadow: none; border-left: 1px solid var(--line); }
+  /* 底部弹出的面板改成屏幕中间的小窗 */
+  .sheet-wrap { justify-content: center; align-items: center; padding: 24px; }
+  .sheet { width: min(480px, 100%); max-height: 80vh; border-radius: 16px; padding: 14px 16px 16px; animation: pop .22s var(--ease); box-shadow: 0 20px 60px rgba(0, 0, 0, .25); }
+  .sheet .grab { display: none; }
+  .sheet .li { font-size: 14px; padding: 9px 10px; border-radius: 9px; }
+  .sheet-wrap.out .sheet { transform: scale(.96) !important; opacity: 0; transition: transform .18s ease, opacity .18s ease; }
+  .toast { top: 64px; }
+  /* 鼠标悬停 */
+  .ditem:hover, .dnew:hover, .dsrv:hover, .dhit:hover, .sheet .li:hover, .top .ib:hover, .top .ttl button:hover, .dsec .dsh:hover, .m-acts button:hover, .crow .cb:hover, .dfoot .fbtn:hover { background: var(--bubble); }
+  .ditem, .dnew, .sheet .li, .top .ib { cursor: pointer; }
+  /* 雾灰主题的手机样式选择器更具体，这里同样加前缀压过去 */
+  :root[data-ui="slate"] .dnew { color: var(--text); background: transparent; box-shadow: none; padding: 0 11px; border-radius: 9px; font-weight: 400; }
+  :root[data-ui="slate"] .dnew:hover { background: var(--bubble); }
+  :root[data-ui="slate"] .top .ib { width: 34px; height: 34px; border-radius: 9px; background: transparent; border: 0; box-shadow: none; color: var(--text-2); }
+  :root[data-ui="slate"] .top .ib:hover { background: var(--bubble); }
+}
+@keyframes pop { from { transform: scale(.96); opacity: 0; } }

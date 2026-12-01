@@ -550,6 +550,7 @@ function boot() {
     </aside>`;
   wire();
   goHome();
+  if (wide()) { renderDrawerList(); renderDrawerFoot(); }
   connect();
 }
 
@@ -677,12 +678,16 @@ function wire() {
 
 // ---------- 手势：从左往右滑打开对话列表，往左滑收起（跟手）；底部弹层往下拖关闭 ----------
 let drawerOpen = false;
+// 横屏大屏：左栏常驻（样式见 style.css 末尾），收起左栏的调用都不起作用，手势也不处理
+const wideMq = matchMedia('(min-width: 900px)');
+const wide = () => wideMq.matches;
+wideMq.addEventListener('change', () => { if (wide() && $('#d-list')) { renderDrawerList(); renderDrawerFoot(); } });
 (function gestures() {
   let g = null;
   const W = () => $('#drawer').offsetWidth || 320;
   const noSwipe = (t) => t.closest && t.closest('pre, table, .atts, textarea, input, .slash, .sheet-wrap, .scan, .page, .eff, .viewer');
   document.addEventListener('touchstart', (e) => {
-    if (!pair || e.touches.length !== 1 || !$('#drawer') || noSwipe(e.target)) { g = null; return; }
+    if (wide() || !pair || e.touches.length !== 1 || !$('#drawer') || noSwipe(e.target)) { g = null; return; }
     const t = e.touches[0];
     g = { x0: t.clientX, y0: t.clientY, t0: Date.now(), open: drawerOpen, dir: null, p: drawerOpen ? 1 : 0 };
   }, { passive: true });
@@ -771,6 +776,7 @@ function foldHeight(box, from, to, done) {
 }
 
 function drawer(on) {
+  if (wide()) on = false; // 左栏本来就在，不用开关，也不要遮罩
   drawerOpen = on;
   if (on) document.activeElement && document.activeElement.blur && document.activeElement.blur();
   $('#drawer').classList.toggle('on', on);
