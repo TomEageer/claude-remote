@@ -1,5 +1,11 @@
 # Changelog · 更新日志
 
+## 1.10.3 — 2026-12-02
+
+### Changes · 调整
+- On a wide screen (a computer browser, or an iPad held sideways) the web page now looks like the desktop app: the conversation list stays on the left, the title sits at the top left, messages are centered, panels open as small windows in the middle, and hovering gives feedback. Phones are unchanged; pairing still takes one QR scan
+  网页端在大屏上（电脑浏览器、iPad 横放）和电脑客户端长得一样：对话列表常驻左边，标题在左上，消息居中，弹出的面板改成屏幕中间的小窗，鼠标悬停有反馈。手机上不变，配对仍然是扫一次码
+
 ## 1.10.2 — 2026-12-01
 
 ### Fixes · 修复
