@@ -327,11 +327,16 @@ async function checkShell(v) {
   if (!seen || !('caches' in window) || !navigator.serviceWorker || !navigator.serviceWorker.controller) return;
   if ($('#input') && $('#input').value.trim()) return;
   try {
-    const c = await caches.open('cr-shell-v4');
-    await Promise.all(SHELL_FILES.map(async (u) => {
-      const r = await fetch(u, { cache: 'no-store' });
-      if (r.ok) await c.put(new URL(u, location.href).href, r);
-    }));
+    // 先让浏览器去拿新的 sw.js（缓存版本号变了会装新的缓存），再把现有的页面缓存都换成最新文件，然后重新加载。
+    // 以前这里写死了一个很早的缓存名，新页面根本没进到正在用的缓存里，平板 / 手机要过很久才换成新样式
+    const reg = await navigator.serviceWorker.getRegistration();
+    if (reg) await reg.update().catch(() => {});
+    const names = (await caches.keys()).filter((k) => k.startsWith('cr-shell-'));
+    const files = await Promise.all(SHELL_FILES.map(async (u) => [u, await fetch(u, { cache: 'no-store' })]));
+    for (const n of names) {
+      const c = await caches.open(n);
+      for (const [u, r] of files) if (r.ok) await c.put(u === './' ? new URL('./', reg ? reg.scope : location.href).href : new URL(u, location.href).href, r.clone());
+    }
     location.reload();
   } catch (_) {}
 }
