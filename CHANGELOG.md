@@ -1,5 +1,31 @@
 # Changelog · 更新日志
 
+## 1.10.4 — 2026-12-06
+
+### Fixes · 修复
+- Each conversation now keeps its own model. Conversations without a recorded model (older ones, ones imported from the server, ones set to "default") continue with the model they actually used last, instead of following the "new conversation default". Before, picking a model on the new-conversation page silently switched all of those conversations to it on their next message
+  每个对话各用各的模型。没记模型的对话（老版本留下的、从服务器导入的、记成「默认」的）接着用它自己上一轮实际用的模型，不再跟着「新对话默认」变。以前在新对话页选一次模型，这些对话的下一条消息都会悄悄换成它
+- The model label next to the input box follows the current conversation after switching servers or deleting the current conversation
+  切换服务器、删掉当前对话后，输入框旁的模型标签跟着当前对话刷新（以前还停在上一个对话的模型上）
+- The model picker only changes the conversation it was opened for, and closes when the current conversation changes (notification jump, quick input, Cmd+N)
+  模型选择弹窗打开时是哪个对话就只改哪个；当前对话被换掉（点通知跳转、快捷输入、Cmd+N）时自动关闭
+- Branches, background branches and subtasks keep the source conversation's model and thinking effort; branches also keep its folder
+  分支、后台分支、子任务沿用原对话的模型和思考强度；分支同时沿用原对话的文件夹
+- Changing the model or effort while the conversation's Claude is still running (replying, or waiting for background tasks) now takes effect right away. If the Claude Code on the server is too old to switch mid-run, the app says so
+  对话的 Claude 还在跑（正在回复，或回复完了在等后台任务）时改模型、改强度，现在当场生效，下一条消息就由新模型处理；服务器上的 Claude Code 太旧换不了时会明确提示
+- "Default" no longer means "whatever Claude Code on the server currently defaults to" (which changes when /model is used in a terminal there); choosing it stores the actual model
+  「默认」不再表示「服务器上 Claude Code 当前的默认」（在那台机器的终端里敲过 /model 就会变）：选它时记下的是实际对应的型号
+- The default thinking effort chosen on the new-conversation page was displayed but never applied; it is applied now. The value stored before this version is cleared once so nothing changes unexpectedly — choose it again if you want it
+  新对话页选的默认思考强度以前只显示、没有生效，现在生效。之前留下的值会清掉一次，避免升级后突然变化；需要的话重新选一次
+- A notice is shown when the model Claude actually uses in a turn is not the one selected
+  某一轮 Claude 实际用的模型和选的不一样时会提示
+- Phone / web page: the model button no longer shows the default model while a conversation is loading; "Model and effort" in Settings changes the default only, not the conversation open behind it; a model change can no longer land on another conversation or on the default; a model change made on the computer shows up on the phone
+  手机 / 网页端：切对话时模型按钮不再先显示成默认模型；设置里的「模型和思考强度」只改默认，不改后面开着的对话；改模型的结果不会串到别的对话或默认上；电脑上换了模型，手机上开着的对话跟着变
+- Since 1.10.1 the summary of the previous thinking block was dropped when the next block started
+  1.10.1 起，新一段思考开始时上一段的思考摘要没有保留
+- After the relay is upgraded, the web page really reloads itself into the new version (it used to refresh a cache that was no longer in use)
+  中转升级后，网页会真的自己换成新页面（以前刷新的是一个早就不用的缓存，要手动刷新两次）
+
 ## 1.10.3 — 2026-12-02
 
 ### Changes · 调整
