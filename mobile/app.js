@@ -1487,6 +1487,8 @@ function onPush(m) {
     current.plan = m.plan;
     if (m.queue) current.queue = m.queue;
     if ('perm' in m) Object.assign(current, { perm: m.perm, ctx: m.ctx, think: m.think || '', act: m.act || '', turnAt: m.turnAt || 0, verb: m.verb || '', prog: m.running ? current.prog : null });
+    // 电脑上给这个对话换了模型：这边开着的也跟着变
+    if (m.modelLabel) Object.assign(current, { model: m.model, modelLabel: m.modelLabel, effort: m.effort || '', efforts: m.efforts || [] });
     renderChat();
     renderComposerBar();
     return;
@@ -1515,14 +1517,18 @@ function autoGrow() {
   t.style.height = Math.min(170, t.scrollHeight) + 'px';
 }
 const planOn = () => (view === 'chat' ? !!(current && current.plan) : newCtx.plan);
-// 模型按对话各记各的：在对话里看的是这个对话的，新对话页看的是默认
-const modelCtx = () => (view === 'chat' && current && current.model ? current : info);
+// 模型按对话各记各的：在对话里看的、改的都是这个对话的，新对话页看的是「新对话的默认」。
+// 对话的模型还没读到时显示「…」，不拿默认顶替：以前顶替过——切对话的那一下按钮上显示的是默认模型，
+// 这时点开去改，改掉的是默认（电脑上以后所有新对话都跟着变），而不是这个对话
+const inChatView = () => view === 'chat' && !!current;
+const modelCtx = () => (inChatView() ? current : info);
 function renderComposerBar() {
   if (!$('#b-model')) return;
   $('#b-plantag').classList.toggle('hidden', !planOn());
   const mc = modelCtx();
-  const e = mc && mc.effort ? ' · ' + (((info || {}).effortNames || {})[mc.effort] || mc.effort) : '';
-  $('#b-model span').textContent = mc ? mc.modelLabel + e : '模型';
+  const loaded = !!(mc && mc.modelLabel);
+  const e = loaded && mc.effort ? ' · ' + (((info || {}).effortNames || {})[mc.effort] || mc.effort) : '';
+  $('#b-model span').textContent = loaded ? mc.modelLabel + e : inChatView() ? '…' : '模型';
   // 权限模式标签和上下文底边线：只在对话里、电脑端支持时显示
   const inChat = view === 'chat' && current;
   const pb = $('#b-perm');
@@ -1776,16 +1782,22 @@ function plusSheet() {
 
 async function modelSheet() {
   if (!info) { await refreshInfo(); if (!info) return toast('电脑不在线'); }
+  if (inChatView() && !current.modelLabel) return toast('正在读取这个对话的模型，稍等一下');
   fillModel.more = false;
   sheet((s) => fillModel(s));
 }
 // 思考强度（分段按钮，点或左右滑，松手生效）+ 模型列表，弹层和设置页共用
-function fillModel(s, onDone) {
-  const mc = modelCtx();
-  const inChat = mc !== info;
+// forDefault：设置页里的「模型和思考强度」改的永远是新对话的默认（以前后面开着哪个对话就改到哪个对话上去了）
+function fillModel(s, onDone, forDefault) {
+  const inChat = !forDefault && inChatView() && !!current.modelLabel;
+  const mc = inChat ? current : info;
   const sid = inChat ? current.sid : undefined;
-  // 改了之后：对话里改的只记在这个对话上，新对话页改的是默认
-  const applied = (r) => { if (inChat && current && current.sid === sid) Object.assign(current, { model: r.model, modelLabel: r.modelLabel, effort: r.effort, efforts: r.efforts }); else info = r; };
+  // 改了之后：对话里改的只记在这个对话上，新对话页改的是默认。
+  // 等电脑回话的这会儿已经切到别的对话了：这次的结果只属于原来那个对话，不能记到「默认」上（以前会，之后新对话页显示的默认就是错的）
+  const applied = (r) => {
+    if (!inChat) { info = r; return; }
+    if (current && current.sid === sid) Object.assign(current, { model: r.model, modelLabel: r.modelLabel, effort: r.effort, efforts: r.efforts });
+  };
   s.innerHTML = `<h3>模型</h3><p class="sub">${inChat ? '只改这个对话，之后的回复都用这个' : '新对话的默认模型，每个对话可以各自再改'}</p>`;
   // 思考强度放在最上面（以前在一长串模型的最下面，要滑到底才看得到）：一排分段按钮，点哪个是哪个，也可以按住左右滑
   if (mc.efforts && mc.efforts.length) {
@@ -1826,20 +1838,22 @@ function fillModel(s, onDone) {
   // 模型：常用的几个直接列出来，其余的收在「其他模型」里（正在用的那个不管在哪都会显示）
   const list = info.models.length ? info.models : [{ value: mc.model, label: mc.modelLabel, desc: '', efforts: mc.efforts }];
   const TOP = 5;
-  const curAt = list.findIndex((m) => m.value === mc.model);
+  // 对话记的是完整型号（claude-opus-5-5[1m]），列表里是系列名（opus）：名字一样也算选中
+  const isCur = (m) => m.value === mc.model || (m.value !== 'default' && !!mc.modelLabel && m.label === mc.modelLabel);
+  const curAt = list.findIndex(isCur);
   const open = fillModel.more || list.length <= TOP + 1;
   const mbox = el('div', 'mlist');
   s.appendChild(mbox);
   const add = (m) => {
-    const on = m.value === mc.model;
+    const on = isCur(m);
     const li = el('button', 'li mrow' + (on ? ' on' : ''), `<div class="tx">${esc(m.label)}${m.desc ? `<small>${esc(m.desc)}</small>` : ''}</div>${on ? ic('check', 'ck') : ''}`);
-    li.onclick = async () => { const r = await call('model', { model: m.value, sid }); if (r.ok === false) return toast(r.message); applied(r); renderComposerBar(); fillModel(s, onDone); if (onDone) onDone(); };
+    li.onclick = async () => { const r = await call('model', { model: m.value, sid }); if (r.ok === false) return toast(r.message); applied(r); renderComposerBar(); fillModel(s, onDone, forDefault); if (onDone) onDone(); };
     mbox.appendChild(li);
   };
   list.forEach((m, i) => { if (open || i < TOP || i === curAt) add(m); });
   if (!open) {
     const more = el('button', 'li mmore', `<div class="tx">其他 ${list.length - TOP - (curAt >= TOP ? 1 : 0)} 个模型</div>${ic('chevD')}`);
-    more.onclick = () => { fillModel.more = true; fillModel(s, onDone); };
+    more.onclick = () => { fillModel.more = true; fillModel(s, onDone, forDefault); };
     mbox.appendChild(more);
   }
 }
@@ -2358,7 +2372,7 @@ function settingsPage(refresh) {
     const vs = viewServer() && serverOf(viewServer());
     if (info.servers.length) row(cl, 'server', '服务器', esc(vs ? vs.name : '全部服务器'), serverFilterSheet);
     const e = info.effort ? ' · ' + ((info.effortNames || {})[info.effort] || info.effort) : '';
-    row(cl, 'agent', '模型和思考强度', esc(info.modelLabel + e), () => sheet((s) => fillModel(s, () => settingsPage(true))));
+    row(cl, 'agent', '模型和思考强度', esc(info.modelLabel + e), () => sheet((s) => fillModel(s, () => settingsPage(true), true)));
     const w = info.usage && info.usage.windows;
     if (w) {
       const keys = ['five_hour', 'seven_day', 'seven_day_overage_included', 'seven_day_opus', 'seven_day_sonnet'].filter((k) => w[k]);

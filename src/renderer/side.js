@@ -236,6 +236,9 @@ const side = {
       started: true,
       claudeId: null,
       cwd: s.cwd || null,
+      // 跟原对话用同一个模型和强度（以前没带，会变成「新对话默认」）
+      model: (s.model && s.model !== 'default' ? s.model : typeof lastUsedModel === 'function' ? lastUsedModel(s) : '') || '',
+      effort: s.effort || '',
       pendingFork: { from: m.anchorSid || s.claudeId || s.id, at: m.anchor },
       caps: s.caps ? JSON.parse(JSON.stringify(s.caps)) : null,
       messages: JSON.parse(JSON.stringify(s.messages.slice(0, i + 1))),

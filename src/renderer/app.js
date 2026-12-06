@@ -1318,6 +1318,10 @@ function branchFrom(sid, index) {
     claudeId: null,
     pendingFork: { from: m.anchorSid || s.claudeId || s.id, at: m.anchor },
     caps: s.caps ? clone(s.caps) : null,
+    // 分支接着原对话的模型、强度，在原对话的文件夹里跑（以前都没带：模型会变成「新对话默认」，文件夹不一样时还续不上）
+    cwd: s.cwd || null,
+    model: knownModel(s.model) ? s.model : lastUsedModel(s) || '',
+    effort: s.effort || '',
     messages: clone(s.messages.slice(0, index + 1)),
     // 先放在「历史版本」里：在分支里发了消息才算要接着用，自动回到原来的分组；没用过的就一直待在历史版本里
     history: { kind: 'branch', at: Date.now() },
@@ -1736,6 +1740,7 @@ function syncSendRing(box) {
 
 function renderComposerState() {
   renderMeter();
+  renderModel(); // 模型标签永远跟着当前对话：以前只有点开对话、点新对话时才刷新，切换服务器、删掉当前对话后还停在上一个对话的模型上
   if (typeof renderCapsButton === 'function') renderCapsButton();
   renderSendStop();
   renderQueue();
@@ -1770,20 +1775,87 @@ function renderSendStop() {
 // 列表里没有的老模型可以自己填模型 ID
 const EFFORT_LABEL = { low: '低', medium: '中', high: '高', xhigh: '超高', max: '最高' };
 const EFFORT_DESC = { low: '最快、最省额度', xhigh: '写代码、多步骤任务', max: '最慢、最费额度' };
-// 模型和思考强度每个对话各记各的：对话第一次发消息时把当时选的记下来，之后在这个对话里切换只影响它自己；
-// 没打开对话（新对话页）时切换的是「新对话的默认」。s 不传就是当前看的对话
-const modelOf = (s) => (s && s.model) || data.settings.model || defaultModel();
+// 模型和思考强度每个对话各记各的：对话建出来那一刻就记在它自己身上，之后只有在这个对话里改才会变；
+// 没打开对话（新对话页）时切换的是「新对话的默认」，只管以后新建的对话。
+// 没记模型的对话（老版本留下的、从服务器导入的）按它自己上一轮实际用的，绝不跟着「新对话的默认」变：
+// 以前是跟着变的——在新对话页给某个新对话选了 Fable，所有没记模型的老对话下一条消息都悄悄改用了 Fable
+// 上一轮实际用的型号。已经从 Anthropic 的模型列表里消失的（下线了）不算：硬用它只会报错，这种对话按「不知道」处理
+const offeredModel = (id) => {
+  const all = Object.values((data.ui && data.ui.modelVersions) || {}).flatMap((x) => (x && x.list) || []);
+  return !all.length || all.some((v) => v.id === String(id).replace(/\[.*\]$/, ''));
+};
+const lastUsedModel = (s) => { const m = s && s.lastInit && s.lastInit.model; return m && /^claude-[a-z0-9.\-]+(\[1m\])?$/i.test(m) && offeredModel(m) ? with1m(m) : ''; };
+// 「default」= 不指定模型、交给服务器上的 Claude Code 自己决定。它的默认会跟着在终端里敲过的 /model 变（比如变成 Fable），
+// 而界面上显示的还是列表里的推荐型号，所以不再把它当成一个确定的选择：记成 default 的对话和没记的一样，按自己上一轮实际用的来
+const knownModel = (m) => !!m && m !== 'default';
+const newChatModel = () => (knownModel(data.settings.model) ? data.settings.model : defaultModel());
+const modelOf = (s) => (s ? (knownModel(s.model) ? s.model : lastUsedModel(s) || newChatModel()) : newChatModel());
 // 没单独选过模型时用最高档的：Opus 当前最新版本（不跟着 Claude Code 的默认走，有的服务器上它指向 Sonnet），并且带 1M 上下文。
-// Fable 更贵，需要时自己在选择器里选；模型版本列表还没读到时先用别名，都没有就交给 Claude Code 决定
+// Fable 更贵，需要时自己在选择器里选；模型版本列表还没读到时先用别名。都没读到也明确指定 Opus，不交给 Claude Code 自己决定：
+// 它的默认会跟着在终端里敲过的 /model 走（比如被改成了 Fable），软件里的对话不能因此悄悄换模型
 function defaultModel() {
   for (const fam of ['opus', 'sonnet']) {
     const v = typeof latestVersion === 'function' ? latestVersion(fam) : null;
     if (v) return with1m(v.id);
   }
   const e = (modelList() || []).find((m) => m.value !== 'default' && familyOf(m.resolved || m.value) === 'opus');
-  return e ? with1m(e.value) : 'default';
+  return e ? with1m(e.value) : 'opus[1m]';
 }
-const effortOf = (s) => (s && s.model ? s.effort || '' : data.settings.effort || '');
+// 强度同理：对话用它自己记的（没记就是默认档），新对话页用「新对话的默认」
+const effortOf = (s) => (s ? s.effort || '' : data.settings.effort || '');
+// 这个对话实际要传给 Claude 的强度：模型不支持这一档就不传
+const runEffort = (s) => (effortLevels(s.model).includes(s.effort || '') ? s.effort : '');
+// 还不知道以前用什么模型的对话（导入后没在这边跑过）：去服务器上它的会话记录里查。查到就记在对话上
+const modelAsking = new Map(); // 对话 → 'asking' 正在查 / 'unknown' 查过了没查到
+async function settleSessionModel(s, forSend) {
+  if (!s || knownModel(s.model)) return;
+  const local = lastUsedModel(s);
+  if (local) { s.model = local; return; }
+  if (s.started && s.claudeId) {
+    const r = await Promise.race([
+      api.historyStat(s.claudeId, typeof srvOf === 'function' ? srvOf(s) : null).catch(() => null),
+      new Promise((res) => setTimeout(() => res(null), forSend ? 6000 : 15000)),
+    ]);
+    if (knownModel(s.model)) return; // 等的这会儿自己选了
+    if (r && r.ok && r.model && offeredModel(r.model)) { s.model = with1m(r.model); return; }
+  }
+  if (forSend) {
+    s.model = with1m(newChatModel());
+    if (s.started) toast(`没查到这个对话以前用的模型，这次用 ${modelLabel(s.model)}`, 5000);
+  }
+}
+// 一次性整理：没记模型的老对话、记成「跟随 Claude Code 默认」的对话，按各自上一轮实际用的模型定下来
+function migrateSessionModels() {
+  let n = 0;
+  for (const s of data.sessions || []) {
+    if (knownModel(s.model)) continue;
+    const m = lastUsedModel(s);
+    if (m) { s.model = m; n++; }
+  }
+  return n;
+}
+// 对话的 Claude 进程还活着（正在回复，或回复完了在等后台任务）时改了模型 / 强度：进程是带着旧模型启动的，
+// 要让它当场换过去，否则之后交给它的消息还是旧模型在处理。返回 false = 换不了（很老的 Claude Code、Windows 主机）
+function syncRunModel(s) {
+  const lv = live[s.id];
+  if (!lv || !knownModel(s.model) || !lv.model) return Promise.resolve(true);
+  const model = with1m(s.model);
+  const effort = runEffort(s);
+  if (lv.model === model && (lv.effort || '') === effort) return Promise.resolve(true);
+  const want = `${model}|${effort}`;
+  if (lv.syncing && lv.syncWant === want) return lv.syncing;
+  lv.syncWant = want;
+  lv.syncing = (async () => {
+    const r = await api.setRunModel({ sessionId: s.id, model, effort }).catch(() => null);
+    if (live[s.id] !== lv) return true; // 这一轮已经结束：下一轮启动时自然用新的
+    if (lv.syncWant !== want) return syncRunModel(s); // 等的这会儿又改了一次
+    lv.syncing = null;
+    if (r && r.ok) { lv.model = model; lv.effort = effort; lv.modelStale = false; return true; }
+    lv.modelStale = true;
+    return false;
+  })();
+  return lv.syncing;
+}
 const currentModel = () => modelOf(typeof currentId !== 'undefined' && currentId ? findSession(currentId) : null);
 const currentEffort = () => effortOf(typeof currentId !== 'undefined' && currentId ? findSession(currentId) : null);
 const modelsKey = () => (typeof curServer === 'function' && curServer() ? curServer().id : '_');
@@ -1865,36 +1937,73 @@ function modelLabel(value) {
 }
 
 function renderModel() {
-  const e = effortFor(currentModel());
-  $('#model-name').textContent = modelLabel(currentModel()) + (e ? ' · ' + (EFFORT_LABEL[e] || e) : '');
+  const s = currentId ? findSession(currentId) : null;
+  // 选择器是为哪个对话打开的就只改哪个：当前对话换了，开着的选择器关掉
+  if (typeof modelPicker !== 'undefined') modelPicker.follow();
+  // 导入后没在这边跑过的对话：先去服务器查它以前用的模型，查到之前不显示「新对话默认」那个名字（会让人以为它要用那个）
+  if (s && !knownModel(s.model) && !lastUsedModel(s) && s.started && modelAsking.get(s.id) !== 'unknown') {
+    if (!modelAsking.has(s.id)) {
+      modelAsking.set(s.id, 'asking');
+      settleSessionModel(s, false).then(() => {
+        // 查不到的（服务器连不上、记录里没有回复）这次运行里不再反复查；发消息时还会再查一次
+        if (knownModel(s.model)) { modelAsking.delete(s.id); save(s.id); } else modelAsking.set(s.id, 'unknown');
+        if (s.id === currentId) renderModel();
+      });
+    }
+    $('#model-name').textContent = '读取模型…';
+    return;
+  }
+  const m = modelOf(s);
+  const e = effortLevels(m).includes(effortOf(s)) ? effortOf(s) : '';
+  $('#model-name').textContent = modelLabel(m) + (e ? ' · ' + (EFFORT_LABEL[e] || e) : '');
 }
 
-function setModel(id) {
-  const s = currentId ? findSession(currentId) : null;
-  const lost = currentEffort() && !effortLevels(id).includes(currentEffort());
-  if (s) { if (!s.model) s.effort = currentEffort(); s.model = id; }
+// sid：改哪个对话（null = 新对话的默认）。不传就是当前看的对话；选择器会把打开它时的对话传进来，
+// 这样选择器开着的时候当前对话被换掉（点通知跳转、快捷输入、Cmd+N），改动也不会落到别的对话上
+function modelTarget(sid) {
+  if (sid === undefined) sid = currentId || null;
+  return sid ? findSession(sid) || false : null;
+}
+// 改了正在跑的对话：让它的 Claude 进程也换过去；换不了就明说
+function syncRunModelUi(s) {
+  if (!live[s.id]) return;
+  syncRunModel(s).then((ok) => { if (!ok && live[s.id]) toast(`「${s.title}」这一轮还在跑，它用的 Claude Code 不支持中途换模型：这一轮结束后才会换成 ${modelLabel(s.model)}`, 7000); });
+}
+function setModel(id, sid) {
+  const s = modelTarget(sid);
+  if (s === false) return toast('这个对话已经不在了');
+  // 选的是「默认」（斜杠菜单里有这一项）：记成它现在实际对应的型号，显示的和实际用的才是同一个
+  if (id === 'default') { const d = modelInfo('default'); id = d && d.resolved ? with1m(d.resolved) : defaultModel(); }
+  const cur = effortOf(s);
+  const lost = cur && !effortLevels(id).includes(cur);
+  if (s) s.model = id;
   else data.settings.model = id;
   save();
   renderModel();
-  toast(`${s ? '这个对话' : '新对话'}之后的回复改用 ${modelLabel(id)}${lost ? '（这个模型不支持当前的思考强度，按默认处理）' : ''}`);
+  if (s) syncRunModelUi(s);
+  toast(`${s ? (s.id === currentId ? '这个对话' : `「${s.title}」`) : '以后新建的对话'}改用 ${modelLabel(id)}${lost ? '（这个模型不支持当前的思考强度，按默认处理）' : ''}`);
 }
 
-function setEffort(id, quiet) {
-  const s = currentId ? findSession(currentId) : null;
-  if (s) { if (!s.model) s.model = currentModel(); s.effort = id; }
+function setEffort(id, quiet, sid) {
+  const s = modelTarget(sid);
+  if (s === false) return toast('这个对话已经不在了');
+  if (s) s.effort = id;
   else data.settings.effort = id;
   save();
   renderModel();
-  if (!quiet) toast(id ? `${s ? '这个对话' : '新对话'}的思考强度改为「${EFFORT_LABEL[id] || id}」，从下一条消息开始生效` : '思考强度恢复默认');
+  if (s) syncRunModelUi(s);
+  if (!quiet) toast(id ? `${s ? '这个对话' : '以后新建的对话'}的思考强度改为「${EFFORT_LABEL[id] || id}」，从下一条消息开始生效` : '思考强度恢复默认');
 }
 
-async function customModel() {
-  const cur = currentModel();
+async function customModel(sid) {
+  // 先记下是给哪个对话填的：填的过程中当前对话换了，也只改原来那个
+  if (sid === undefined) sid = currentId || null;
+  const cur = modelOf(modelTarget(sid) || null);
   const id = await promptModal('自定义模型', '填 Claude Code 能识别的模型名，比如 claude-opus-4-6、claude-sonnet-4-6（/model 列表里没有的老模型可以这样用）', modelInfo(cur) ? '' : cur);
   if (id == null) return;
   const v = id.trim();
   if (!/^[a-z0-9.\-\[\]]+$/i.test(v)) return toast('模型名只能包含字母、数字、点、短横线');
-  setModel(v);
+  setModel(v, sid);
 }
 
 // 模型选择弹窗见 modelpicker.js
@@ -2057,6 +2166,11 @@ async function sendMessage(payload) {
   if (s && s.history) { delete s.history; delete s.order; renderSidebar(); }
   // 标了完成的对话又发消息：说明还没完，放回列表
   if (s && s.mark === 'done') { delete s.mark; renderSidebar(); }
+  // 这个对话的 Claude 还在跑，而模型 / 强度在它启动之后改过：先让它换过去，再把消息交给它（否则还是旧模型在处理）
+  if (s && live[s.id] && !(await syncRunModel(s)) && live[s.id] && !live[s.id].staleTold) {
+    live[s.id].staleTold = true;
+    toast(`「${s.title}」这一轮还在跑，换不了模型：这条消息仍由原来的模型处理，这一轮结束后才换成 ${modelLabel(s.model)}`, 7000);
+  }
   // 主回复已经结束、只是在等后台任务：直接发给正在运行的 Claude，马上开始新的一轮
   if (s && live[s.id] && live[s.id].replied && (await injectMessage(s, text, files, !payload))) return;
   // 正在回复：和 Claude Code 原生一样，直接交给正在工作的 Claude，它在下一步读到后合并进当前的工作；
@@ -2099,6 +2213,9 @@ async function sendMessage(payload) {
       serverId: data.currentServer || null,
       cwd: (typeof chatCwd === 'function' && chatCwd()) || null,
       caps: newChatCaps ? JSON.parse(JSON.stringify(newChatCaps)) : null,
+      // 模型和强度在建出来这一刻就定下（新对话页上显示的那一组），之后默认再怎么改都不影响它
+      model: with1m(newChatModel()),
+      effort: data.settings.effort || '',
       messages: [],
     };
     s.claudeId = s.id;
@@ -2145,11 +2262,13 @@ async function sendMessage(payload) {
     const c = await api.connect();
     if (!c.ok) return fail('连接服务器失败：' + c.message);
   }
-  if (!s.model) { s.model = modelOf(s); s.effort = effortOf(s); }
+  // 没记模型的老对话 / 导入的对话：按它自己以前实际用的定下来（本地记过上一轮的用那个，否则去服务器的会话记录里查），
+  // 都查不到才用新对话的默认，并且明说
+  if (!knownModel(s.model)) await settleSessionModel(s, true);
   s.model = with1m(s.model); // 能用 1M 的都用 1M，没有开关
   // tmux 模式：粘贴进服务器 tmux 窗口里的 Claude，回复从它的会话记录里读（见 tmux.js）
   if (typeof tmuxUi !== 'undefined' && tmuxUi.on(s)) { await tmuxUi.send(s, prompt, fail); return; }
-  const effort = effortLevels(s.model).includes(s.effort || '') ? s.effort : '';
+  const effort = runEffort(s);
   live[s.id].model = s.model;
   live[s.id].effort = effort;
   const r = await api.run({
@@ -2165,7 +2284,7 @@ async function sendMessage(payload) {
     cwd: s.cwd || null,
     plan: !!s.planMode,
     perm: typeof side !== 'undefined' ? side.permOf(s) : 'auto',
-    subagentModel: data.settings.subagentModelOn ? data.settings.subagentModel || (defaultModel() === 'default' ? '' : defaultModel()) : '',
+    subagentModel: data.settings.subagentModelOn ? data.settings.subagentModel || (/^claude-/.test(defaultModel()) ? defaultModel() : '') : '',
   });
   if (!r.ok && r.busy) {
     // 上一轮其实还没完全结束（软件这边以为结束了）：撤回刚加的这两条，改成排队，这一轮结束后自动发出，不报错
@@ -2188,8 +2307,8 @@ function onRunEventInner({ sessionId, ev }) {
   if (!s) return;
   // 输出 token 的实时计数：只给状态行用，不存盘、不重画
   if (ev.type === 'toks') { const lv = live[sessionId]; if (lv) { lv.tokAll = ev.n; lv.tok = Math.max(0, ev.n - (lv.tokBase || 0)); lv.lastAt = Date.now(); } return; }
-  if (ev.type === 'thinkdelta' || ev.type === 'tooldraft') {
   // 思考的文字、正在写的操作：只给画面上的状态用，不存盘
+  if (ev.type === 'thinkdelta' || ev.type === 'tooldraft') {
     const lv = live[sessionId];
     if (!lv) return;
     lv.lastAt = Date.now();
@@ -2229,24 +2348,31 @@ function onRunEventInner({ sessionId, ev }) {
         if (ev.slashCommands.some((n) => !known.has(n))) loadModels(true, true);
       }
       if (ev.model && lv.model) {
-        data.ui.modelIds = data.ui.modelIds || {};
-        data.ui.modelIds[lv.model] = ev.model;
-        renderModel();
+        // 核对：Claude 这一轮实际用的模型，和这个对话选的是不是同一个系列。不是就明说，而且不拿它当「选的那个名字对应的型号」记下来
+        const want = typeof familyOf === 'function' ? familyOf((modelInfo(lv.model) || {}).resolved || lv.model) : '';
+        const got = typeof familyOf === 'function' ? familyOf(ev.model) : '';
+        if (want && got && want !== got) {
+          if (lv.warnedModel !== ev.model) { lv.warnedModel = ev.model; toast(`注意：「${s.title}」这一轮实际在用 ${prettyModel(ev.model)}，不是选的 ${modelLabel(lv.model)}`, 9000); }
+        } else {
+          data.ui.modelIds = data.ui.modelIds || {};
+          data.ui.modelIds[lv.model] = ev.model;
+          renderModel();
+        }
       }
       break;
     case 'thinking':
       lv.thinking = true;
       lv.thinkAt = Date.now();
-      lv.thinkText = '';
       if (lv.thinkText) lv.lastThought = lv.thinkText; // 上一段想完的摘要留着，新的一段还没有文字时先显示它
+      lv.thinkText = '';
       break;
     case 'msgstart':
       lv.newText = true;
       break;
     case 'text': {
       endThink(lv);
-      lv.draft = null;
       lv.thinking = false;
+      lv.draft = null;
       const last = msg.blocks[msg.blocks.length - 1];
       // 后台任务结束后 Claude 接着说的话另起一段
       // 新的一条助手消息（比如后台任务结束后 Claude 接着说的话）另起一段
@@ -2257,8 +2383,8 @@ function onRunEventInner({ sessionId, ev }) {
     }
     case 'tool':
       endThink(lv);
-      lv.replied = false;
       lv.thinking = false;
+      lv.replied = false;
       lv.draft = null;
       if (lv.thinkText) lv.lastThought = lv.thinkText;
       lv.thinkText = '';
@@ -3526,6 +3652,15 @@ document.addEventListener('DOMContentLoaded', async function init() {
     delete data.settings.subagentModel;
     save();
   }
+  // 一次性：「新对话的默认思考强度」以前记下了但从来没生效过（新对话实际都按默认档跑）。这一版开始会真的生效，
+  // 所以先清掉以前留下的值，保持实际行为不变；想要的话在新对话页重新选一次
+  if (!data.settings.newChatEffortV2) {
+    data.settings.newChatEffortV2 = true;
+    data.settings.effort = '';
+    save();
+  }
+  // 没记模型的老对话按各自上一轮实际用的模型定下来（每次启动都看一眼，没有要整理的就什么都不做）
+  try { if (migrateSessionModels()) save(); } catch (e) { console.error('整理对话模型失败', e); }
   // 上次异常退出时还在"回复中"的工具，标记为结束
   for (const s of data.sessions) {
     for (const m of s.messages) {

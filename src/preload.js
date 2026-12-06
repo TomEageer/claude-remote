@@ -52,6 +52,7 @@ contextBridge.exposeInMainWorld('api', {
   tmuxSnapshot: (sid, a) => ipcRenderer.invoke('tmux:snapshot', sid, a),
   tmuxDetach: (sid, opts) => ipcRenderer.invoke('tmux:detach', sid, opts),
   sendInput: (args) => ipcRenderer.invoke('claude:input', args),
+  setRunModel: (args) => ipcRenderer.invoke('claude:setModel', args),
   claudePlugins: (args) => ipcRenderer.invoke('cplugins:list', args || {}),
   claudeModels: () => ipcRenderer.invoke('claude:models'),
   claudeStatus: () => ipcRenderer.invoke('claude:status'),

@@ -1,4 +1,4 @@
-/* global with1m, supports1m, modelBase, api, el, esc, icon, toast, data, save, curServer, modelList, modelInfo, loadModels, currentModel, effortLevels, effortFor, setModel, setEffort, customModel, prettyModel, EFFORT_LABEL */
+/* global with1m, supports1m, modelBase, api, el, esc, icon, toast, data, save, curServer, modelList, modelInfo, loadModels, currentModel, currentId, findSession, modelOf, effortOf, effortLevels, effortFor, setModel, setEffort, customModel, prettyModel, EFFORT_LABEL */
 'use strict';
 
 // ---------- 模型选择（参考 Claude 桌面版） ----------
@@ -35,7 +35,24 @@ async function loadModelVersions(force) {
 const modelPicker = {
   open: null, // 展开了哪个系列的其他版本
   t: null, // 当前这个弹窗在改什么：{ cur(), set(id), effort, align }；默认是输入框旁边的（当前对话的模型）
-  chatTarget: { cur: () => currentModel(), set: (id) => setModel(id), effort: true },
+  // 输入框旁边那个：打开时是哪个对话（null = 新对话页），就只改哪个。以前按「点下去那一刻的当前对话」改，
+  // 弹窗开着的时候当前对话被换掉（点通知跳转、快捷输入、Cmd+N），给新对话选的模型就落到了别的对话上
+  sid: undefined,
+  chatTargetFor(sid) {
+    const s = () => (sid ? findSession(sid) : null);
+    return {
+      cur: () => modelOf(s()),
+      eff: () => { const m = modelOf(s()); const e = effortOf(s()); return effortLevels(m).includes(e) ? e : ''; },
+      set: (id) => setModel(id, sid),
+      setEff: (e) => setEffort(e, true, sid),
+      effort: true,
+    };
+  },
+  // 当前对话换了：为上一个对话开着的选择器关掉
+  follow() {
+    if (this.sid === undefined || !this.pop()) return;
+    if (this.sid !== (currentId || null)) this.close();
+  },
 
   pop() { return document.querySelector('.mp-pop'); },
 
@@ -43,12 +60,14 @@ const modelPicker = {
     const p = this.pop();
     if (p) p.remove();
     this.open = null;
+    this.sid = undefined;
   },
 
   async toggle(anchor, target) {
     if (this.pop()) return this.close();
     anchor = anchor || document.querySelector('#btn-model');
-    this.t = target || this.chatTarget;
+    this.sid = target ? undefined : currentId || null;
+    this.t = target || this.chatTargetFor(this.sid);
     const pop = el('div', 'mp-pop');
     document.body.appendChild(pop);
     const r = anchor.getBoundingClientRect();
@@ -91,7 +110,8 @@ const modelPicker = {
       pop.appendChild(el('div', 'mp-empty', '<span class="spin"></span><span>正在向 Claude Code 读取模型…</span>'));
       return;
     }
-    const t = this.t || this.chatTarget;
+    const t = this.t;
+    if (!t) return;
     const cur = t.cur();
     const curFam = familyOf(cur === 'default' ? (list.find((m) => m.value === 'default') || {}).resolved : (modelInfo(cur) || {}).resolved || cur);
     const versions = versionList();
@@ -145,7 +165,7 @@ const modelPicker = {
       eff.innerHTML = '<div class="mp-eff-head"><span>思考强度</span><span class="mp-eff-val">这个模型不支持</span></div>';
     } else {
       const stops = ['', ...levels];
-      const idx = Math.max(0, stops.indexOf(effortFor(cur)));
+      const idx = Math.max(0, stops.indexOf(t.eff ? t.eff() : ''));
       const label = (l) => (l ? EFFORT_LABEL[l] || l : '默认');
       eff.innerHTML = `<div class="mp-eff-head"><span>思考强度</span><span class="mp-eff-val">${esc(label(stops[idx]))}</span></div>
         <input type="range" class="mp-slider" min="0" max="${stops.length - 1}" step="1" value="${idx}" />
@@ -154,13 +174,13 @@ const modelPicker = {
       const paint = () => slider.style.setProperty('--p', (slider.value / (stops.length - 1)) * 100 + '%');
       paint();
       slider.oninput = () => { paint(); eff.querySelector('.mp-eff-val').textContent = label(stops[slider.value]); };
-      slider.onchange = () => setEffort(stops[slider.value], true);
+      slider.onchange = () => (t.setEff ? t.setEff(stops[slider.value]) : setEffort(stops[slider.value], true));
     }
     if (t.effort) pop.appendChild(eff);
 
     const foot = el('div', 'mp-foot');
     const custom = el('button', 'mp-link', '自定义模型 ID…');
-    custom.onclick = () => { this.close(); customModel(); };
+    custom.onclick = () => { const sid = this.sid; this.close(); customModel(sid === undefined ? currentId || null : sid); };
     const refresh = el('button', 'mp-link', '刷新');
     refresh.title = '重新向 Claude Code 读取模型和版本';
     refresh.onclick = async () => {

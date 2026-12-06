@@ -1,7 +1,7 @@
 /* global api, data, live, el, esc, icon, toast, save, findSession, currentId, renderAll, renderSidebar, sendMessage, mergeIntoRun, injectMessage,
    scheduleLiveRender, serverLabel, side, nacl, qrcode, closeModal, confirmModal, promptModal, TOOL_LABELS, mcpLabel, uid,
    modelList, modelLabel, currentModel, effortFor, effortLevels, EFFORT_LABEL, renderModel, renderTitle, syncTitle, clearDraft, draftKey, useDraftFor, rememberCwd,
-   splitOutputs, KNOWN_EXT, resolveRemote, moveSession, newChatGroup */
+   splitOutputs, KNOWN_EXT, resolveRemote, moveSession, newChatGroup, with1m, newChatModel, defaultModel, settleSessionModel, lastUsedModel, syncRunModelUi, modelOf, effortOf */
 'use strict';
 
 // ---------- 远程控制：手机经中转枢纽（crrelay）操控这台电脑上的对话 ----------
@@ -374,7 +374,7 @@ const remoteCtl = (() => {
         }
         for (const k of [...st.sigs.keys()]) if (k >= n) st.sigs.delete(k);
         const queue = queueOf(s);
-        const ex = extraOf(s);
+        const ex = { ...extraOf(s), ...modelFields(s) };
         const meta = [n, !!live[s.id], s.title, !!s.planMode, JSON.stringify(queue), JSON.stringify(ex)].join('|');
         if (items.length || meta !== st.meta) {
           st.meta = meta;
@@ -442,12 +442,17 @@ const remoteCtl = (() => {
       case 'model': {
         const m = (modelList() || []).find((x) => x.value === req.model);
         if (req.model && !m && req.model !== 'default') return { ok: false, message: '电脑上没有这个模型' };
-        const target = req.sid && typeof findSession === 'function' ? findSession(req.sid) : null;
+        // 指明了对话却找不到（已经删了、手机上的列表过期）：报错，不能落到「新对话的默认」上
+        if (req.sid && !findSession(req.sid)) return { ok: false, message: '这个对话已经不在了' };
+        const target = req.sid ? findSession(req.sid) : null;
+        // 「默认」记成它现在实际对应的型号：不然它会跟着服务器上 Claude Code 的默认变（在终端里敲过 /model 就变了）
+        const picked = req.model === 'default' ? (m && m.resolved ? with1m(m.resolved) : defaultModel()) : req.model;
         if (target) {
-          if (req.model) { if (!target.model) target.effort = typeof effortOf === 'function' ? effortOf(target) : ''; target.model = req.model; }
-          if (req.effort !== undefined) { if (!target.model) target.model = typeof modelOf === 'function' ? modelOf(target) : 'default'; target.effort = req.effort || ''; }
+          if (req.model) target.model = picked;
+          if (req.effort !== undefined) target.effort = req.effort || '';
+          if (typeof syncRunModelUi === 'function') syncRunModelUi(target); // 这个对话正在跑：让它的 Claude 也换过去
         } else {
-          if (req.model) data.settings.model = req.model;
+          if (req.model) data.settings.model = picked;
           if (req.effort !== undefined) data.settings.effort = req.effort || '';
         }
         save();
@@ -647,6 +652,10 @@ const remoteCtl = (() => {
         const s = findSession(req.sid);
         if (!s) return { ok: false, message: '这个对话已经不在了' };
         watching[devId] = s.id;
+        if ((!s.model || s.model === 'default') && s.started && typeof settleSessionModel === 'function' && typeof lastUsedModel === 'function' && !lastUsedModel(s)) {
+          await Promise.race([settleSessionModel(s, false), new Promise((r) => setTimeout(r, 3000))]);
+          if (s.model && s.model !== 'default') save(s.id);
+        }
         const c = chatOf(s, req.before);
         if (req.before == null) {
           const sigs = new Map();
@@ -713,6 +722,9 @@ const remoteCtl = (() => {
       const srv = (data.servers || []).find((x) => x.id === req.serverId) || null;
       const cwd = typeof req.cwd === 'string' && req.cwd.trim() ? req.cwd.trim() : null;
       s = { id: uid(), title: (text || files[0].name).replace(/\s+/g, ' ').slice(0, 30), groupId: null, createdAt: Date.now(), updatedAt: Date.now(), started: false, claudeId: null, serverId: srv ? srv.id : data.currentServer || null, cwd, caps: null, messages: [] };
+      // 模型和强度建出来这一刻就定下（新对话的默认），之后默认再改也不影响它
+      s.model = with1m(newChatModel());
+      s.effort = data.settings.effort || '';
       s.claudeId = s.id;
       if (req.plan) s.planMode = true;
       if (cwd && (!srv || srv.id === data.currentServer) && typeof rememberCwd === 'function') rememberCwd(cwd);

@@ -64,7 +64,7 @@ files = glob.glob(os.path.join(glob.escape(root), '*', sid + '.jsonl'))
 if not files: print(json.dumps({'error': 'not found'})); sys.exit(0)
 f = files[0]
 SKIP = ('<command-', '<local-command', 'Caveat:', '<system-reminder')
-msgs = []; tools = {}; cwd = ''; titles = {}
+msgs = []; tools = {}; cwd = ''; titles = {}; model = ''
 
 def cut(s, n):
     s = s if isinstance(s, str) else json.dumps(s, ensure_ascii=False)
@@ -138,6 +138,8 @@ with open(f, encoding='utf-8', errors='replace') as fh:
             txt, att = split_attach(txt)
             msgs.append({'role': 'user', 'text': txt, 'files': [{'name': a['name'], 'remotePath': a['path']} for a in att], 'ts': 0})
         elif t == 'assistant' and isinstance(content, list):
+            # 这段对话（主线）最后实际用的模型：导入后接着聊要用它，不能换成别的
+            if isinstance(msg.get('model'), str) and msg['model'].startswith('claude-'): model = msg['model']
             a = assistant()
             for c in content:
                 if not isinstance(c, dict): continue
@@ -151,7 +153,7 @@ with open(f, encoding='utf-8', errors='replace') as fh:
             if d.get('uuid'):
                 a['anchor'] = d['uuid']; a['anchorSid'] = sid
 title = titles.get('c') or titles.get('a') or titles.get('s') or ''
-print(json.dumps({'id': sid, 'cwd': cwd, 'title': title, 'mtime': int(os.path.getmtime(f) * 1000), 'messages': msgs}, ensure_ascii=False))
+print(json.dumps({'id': sid, 'cwd': cwd, 'title': title, 'model': model, 'mtime': int(os.path.getmtime(f) * 1000), 'messages': msgs}, ensure_ascii=False))
 `;
 
 // 找能用的 Python：Linux / macOS 一般是 python3；Windows 上可能是 python 或 py（python3 可能只是应用商店的占位程序）

@@ -511,6 +511,13 @@ async function runClaude({ sessionId, claudeId, isNew, fork, prompt, model, effo
       });
       return;
     }
+    // 我们发给 Claude 的控制指令（换模型、换思考强度）的回话
+    if (d.type === 'control_response' && d.response && run.ctl && run.ctl.has(d.response.request_id)) {
+      const done = run.ctl.get(d.response.request_id);
+      run.ctl.delete(d.response.request_id);
+      done(d.response);
+      return;
+    }
     // 权限通道的请求：「向你提问」交给界面让用户选，其余工具直接放行（本来就是全自动放行模式）
     if (d.type === 'control_request' && d.request_id) {
       const r = d.request || {};
@@ -1075,6 +1082,30 @@ ipcMain.handle('tmux:detach', async (_e, sessionId, opts) => {
 });
 // 这一轮的主回复已经结束、后台任务还在跑：新消息直接写进正在运行的 Claude，马上开始新的一轮（后台任务不受影响）
 // （wrap 在后面才定义，这里不能用）
+// 给正在跑的 Claude 发一条控制指令并等它回话
+function runControl(run, request, ms = 8000) {
+  return new Promise((resolve) => {
+    const id = 'cr-' + crypto.randomBytes(6).toString('hex');
+    run.ctl = run.ctl || new Map();
+    const timer = setTimeout(() => { run.ctl.delete(id); resolve(null); }, ms);
+    run.ctl.set(id, (res) => { clearTimeout(timer); resolve(res); });
+    try { run.write({ type: 'control_request', request_id: id, request }); } catch (_) { clearTimeout(timer); run.ctl.delete(id); resolve(null); }
+  });
+}
+// 对话的 Claude 进程还活着（正在回复，或回复完了在等后台任务）时用户换了模型 / 思考强度：
+// 进程是带着旧模型启动的，之后交给它的消息还是旧模型在处理。这里让它当场换过去（实测 2.1.337：下一条消息起就是新模型）。
+// 换不了（很老的 Claude Code 不认这条指令、Windows 主机没有输入通道）返回失败，界面要明说
+ipcMain.handle('claude:setModel', async (_e, { sessionId, model, effort }) => {
+  const run = runs.get(sessionId);
+  if (!run || !run.interactive || run.inputClosed || run.stopped) return { ok: false, message: '这一轮已经结束' };
+  if (!model || model === 'default' || !/^[a-z0-9.\-\[\]]+$/i.test(model)) return { ok: false, message: '这个模型不能在回复中途切换' };
+  const a = await runControl(run, { subtype: 'set_model', model });
+  if (!a || a.subtype !== 'success') return { ok: false, message: (a && typeof a.error === 'string' && a.error) || 'Claude Code 没有回应换模型的请求' };
+  const b = await runControl(run, { subtype: 'apply_flag_settings', settings: { effortLevel: /^[a-z]{2,10}$/.test(effort || '') ? effort : null } });
+  if (!b || b.subtype !== 'success') return { ok: false, message: '模型换过去了，思考强度没换成', modelOk: true };
+  return { ok: true, model: (a.response && a.response.model) || '' };
+});
+
 ipcMain.handle('claude:input', (_e, { sessionId, prompt }) => {
   const run = runs.get(sessionId);
   if (!run || !run.interactive || run.inputClosed || run.stopped) {
@@ -1405,8 +1436,11 @@ ipcMain.handle('history:list', wrap(async (folder) => ({ items: await history.li
 ipcMain.handle('history:stat', wrap(async (claudeId, server) => {
   if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(claudeId || '')) throw new Error('会话编号不合法');
   const conn = server ? getConn({ ...remote.settings, ...server }) : remote;
-  const r = await conn.exec(`f=$(ls "\${CLAUDE_CONFIG_DIR:-$HOME/.claude}"/projects/*/${claudeId}.jsonl 2>/dev/null | head -1); [ -n "$f" ] && wc -c < "$f"`);
-  return { size: parseInt((r.out || '').trim(), 10) || 0 };
+  // 顺带取出这段对话最后实际用的模型（记录末尾 3 MB 里主线的最后一条回复；子助手的不算）：
+  // 没记模型的对话（从服务器导入的、老版本留下的）接着聊时要用它原来的模型，不能跟着「新对话默认」走
+  const r = await conn.exec(`f=$(ls "\${CLAUDE_CONFIG_DIR:-$HOME/.claude}"/projects/*/${claudeId}.jsonl 2>/dev/null | head -1); [ -n "$f" ] && { wc -c < "$f"; tail -c 3000000 "$f" 2>/dev/null | grep '"type":"assistant"' | grep -v '"isSidechain":true' | grep -o '"model":"claude-[a-zA-Z0-9.-]*"' | tail -n 1; }`);
+  const out = r.out || '';
+  return { size: parseInt(out.trim(), 10) || 0, model: (/"model":"(claude-[a-zA-Z0-9.-]+)"/.exec(out) || [])[1] || '' };
 }));
 ipcMain.handle('history:titles', wrap(async (ids) => {
   const list = (Array.isArray(ids) ? ids : []).filter((x) => UUID_RE.test(x)).slice(0, 300);

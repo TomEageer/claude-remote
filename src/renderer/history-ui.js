@@ -194,6 +194,8 @@ const historyView = {
       cwd: r.cwd || x.cwd || null,
       serverId: data.currentServer || null,
       imported: true,
+      // 接着聊时用它在终端里原来的模型（记录里最后一条回复用的），不是「新对话默认」
+      model: /^claude-[a-z0-9.\-]+$/i.test(r.model || '') && typeof with1m === 'function' ? with1m(r.model) : '',
       messages: r.messages,
     };
     if (this.demo) s.demo = true; // 功能介绍的演示会话，介绍结束自动删
@@ -245,6 +247,7 @@ async function noteServerState(sid) {
   const s = data.sessions.find((x) => x.id === sid);
   if (!s || !s.claudeId || !s.started) return;
   const r = await api.historyStat(s.claudeId, srvOf(s)).catch(() => null);
+  if (r && r.ok && r.model && (!s.model || s.model === 'default') && !(s.lastInit && s.lastInit.model) && typeof with1m === 'function') s.model = with1m(r.model);
   if (r && r.ok && r.size) { s.srvSize = r.size; save(sid); }
 }
 async function syncBeforeSend(s) {
@@ -253,6 +256,7 @@ async function syncBeforeSend(s) {
   s._syncing = true;
   try {
     const st = await Promise.race([api.historyStat(s.claudeId, srvOf(s)).catch(() => null), new Promise((r) => setTimeout(() => r(null), 6000))]);
+    if (st && st.ok && st.model && (!s.model || s.model === 'default') && !(s.lastInit && s.lastInit.model) && typeof with1m === 'function') s.model = with1m(st.model);
     if (!st || !st.ok || !st.size || st.size === s.srvSize) return false;
     const h = await Promise.race([api.historyLoad(s.claudeId, srvOf(s)).catch(() => null), new Promise((r) => setTimeout(() => r(null), 15000))]);
     s.srvSize = st.size;
