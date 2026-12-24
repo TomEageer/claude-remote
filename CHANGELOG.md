@@ -3,6 +3,8 @@
 ## 1.10.5 — 2026-12-24
 
 ### Fixes · 修复
+- Fixed the app occasionally freezing right at launch on Mac: starting the double-tap Option listener could lock up the whole app if a helper process happened to finish at that instant
+  修复 Mac 上打开软件时偶尔整个卡死：启动「双击 Option」监听的那一瞬间如果正好有子进程结束，软件会锁死
 - When the connection to the server drops mid-reply, the app no longer says "Claude exited abnormally (code undefined)". Claude keeps working on the server; the app now watches it and pulls the rest of the reply back automatically. Messages sent meanwhile are queued and go out when that turn finishes
   回复到一半和服务器的连接断了，不再报「Claude 异常退出（代码 undefined）」。服务器上的 Claude 其实还在接着干，现在会盯着它，自动把剩下的内容取回来；这期间发的消息先排队，干完自动发出
 - File names and paths in replies become links only when the file really exists on the server; missing ones show as plain text. Paths are no longer cut in the middle (/private/tmp/a.png used to become /tmp/a.png), and a bare file name is matched to the file Claude actually worked on

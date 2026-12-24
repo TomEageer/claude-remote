@@ -3,14 +3,13 @@
 // 组合键用系统的全局快捷键注册，不需要额外权限；「双击某个修饰键」系统不支持注册，要用 uiohook 监听键盘，
 // macOS 上需要在「辅助功能」里允许一次。监听只用来认出双击，不记录、不保存任何按键。
 const path = require('path');
+const { Worker } = require('worker_threads');
 const fs = require('fs');
 const { app, BrowserWindow, globalShortcut, screen, systemPreferences, ipcMain } = require('electron');
 
 const isMac = process.platform === 'darwin';
 const DEFAULTS = { mode: 'double', key: isMac ? 'alt' : 'ctrl', combo: 'CommandOrControl+Shift+Space', pos: 'center' };
 const WIN_W = 756; // 输入条本身约 700 宽，两边各留 28 给阴影
-const TAP_MAX = 350; // 按下到松开不超过这么久才算「点一下」
-const GAP_MAX = 400; // 两次点之间不超过这么久才算「双击」
 
 let qwin = null;
 let ctx = { sid: null, title: '', recent: [] };
@@ -20,8 +19,8 @@ let posFile = null;
 let cfg = { ...DEFAULTS };
 let status = { ok: false, message: '' };
 let combo = null;
-let hook = null;
-let hookOn = false;
+let hook = null; // 键盘监听：hook(修饰键名) 开始，hook(null) 停
+let hookTimer = null;
 let grantTimer = null;
 
 // 出现位置：跟随鼠标高度 / 屏幕正中（拖动过就记住） / 屏幕底部。底部和靠下时往上长，列表变长也不会超出屏幕
@@ -101,52 +100,33 @@ function hide() { if (qwin && !qwin.isDestroyed() && qwin.isVisible()) qwin.hide
 function toggle() { if (qwin && !qwin.isDestroyed() && qwin.isVisible()) hide(); else show(); }
 
 // ---------- 双击修饰键 ----------
-// 键盘监听是原生模块，二进制文件只在安装包的 app.asar.unpacked 里。快速更新的代码包放在用户数据目录，
-// 旁边没有 .unpacked，直接 require 会报「Cannot find module」：找不到就从安装包里的 app.asar 加载
-// （Electron 会自动去它旁边的 app.asar.unpacked 取二进制文件）
-let hookMod = null;
-function uiohook() {
-  if (hookMod) return hookMod;
-  try { hookMod = require('uiohook-napi'); } catch (e) {
-    if (!process.resourcesPath) throw e;
-    hookMod = require(path.join(process.resourcesPath, 'app.asar', 'node_modules', 'uiohook-napi'));
-  }
-  return hookMod;
+// Mac 上监听跑在单独的线程里（原因见 quick-hook.js），Windows 直接在主线程
+function hookFail(msg) {
+  clearTimeout(hookTimer);
+  if (cfg.mode !== 'double') return;
+  status = { ok: false, message: '键盘监听启动失败：' + msg };
+  send('quick:status', status);
 }
-function keyCodes(k) {
-  const K = uiohook().UiohookKey;
-  return { alt: [K.Alt, K.AltRight], ctrl: [K.Ctrl, K.CtrlRight], shift: [K.Shift, K.ShiftRight], meta: [K.Meta, K.MetaRight] }[k] || [];
+function onHook(m) {
+  if (m === 'tap') { if (cfg.mode === 'double') toggle(); }
+  else if (m === 'ready') clearTimeout(hookTimer);
+  else if (m && m.error) hookFail(m.error);
 }
-let started = false;
 function startHook() {
-  const { uIOhook } = uiohook();
-  if (!hook) {
-    // 监听只挂一次（uIOhook 是全局唯一的），之后只开关
-    hook = uIOhook;
-    let down = false;
-    let downAt = 0;
-    let dirty = false; // 按着修饰键时又按了别的键（比如 Option+C），不算点一下
-    let lastTap = 0;
-    hook.on('keydown', (e) => {
-      if (!hookOn) return;
-      if (keyCodes(cfg.key).includes(e.keycode)) { if (!down) { down = true; downAt = Date.now(); dirty = false; } }
-      else { dirty = true; lastTap = 0; }
-    });
-    hook.on('keyup', (e) => {
-      if (!hookOn || !keyCodes(cfg.key).includes(e.keycode) || !down) return;
-      down = false;
-      const now = Date.now();
-      if (dirty || now - downAt > TAP_MAX) { lastTap = 0; return; }
-      if (lastTap && now - lastTap < GAP_MAX) { lastTap = 0; toggle(); } else lastTap = now;
-    });
-    hook.on('mousedown', () => { lastTap = 0; dirty = true; });
-  }
-  if (!started) { hook.start(); started = true; }
-  hookOn = true;
+  clearTimeout(hookTimer);
+  if (!hook && isMac) {
+    const w = new Worker(path.join(__dirname, 'quick-hook.js'), { workerData: { quickHook: true, resources: process.resourcesPath || '' } });
+    w.unref();
+    w.on('message', onHook);
+    w.on('error', (e) => { hook = null; hookFail(e.message); });
+    hook = (key) => w.postMessage({ key });
+  } else if (!hook) hook = require('./quick-hook').create(process.resourcesPath || '', onHook);
+  hookTimer = setTimeout(() => hookFail('没有响应，重开软件再试'), 5000);
+  hook(cfg.key);
 }
 function stopHook() {
-  hookOn = false;
-  if (hook && started) { try { hook.stop(); } catch (_) {} started = false; }
+  clearTimeout(hookTimer);
+  if (hook) hook(null);
 }
 
 const KEY_NAME = { alt: isMac ? 'Option' : 'Alt', ctrl: 'Ctrl', shift: 'Shift', meta: isMac ? 'Command' : 'Win' };
