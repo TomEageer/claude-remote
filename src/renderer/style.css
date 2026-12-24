@@ -1831,3 +1831,31 @@ body.win-hidden *, body.win-hidden *::before, body.win-hidden *::after { animati
 
 /* 服务器上的会话：收起的后台程序会话那一行 */
 .hi-auto { display: flex; align-items: center; gap: 8px; padding: 2px 4px 10px; font-size: 12.5px; color: var(--text-3); }
+
+/* 登录凭证 */
+.cred { padding-bottom: 4px; }
+.cred i { flex: 1; }
+.cred .btn { height: 30px; padding: 0 12px; font-size: 13px; flex: none; }
+.cred-top { display: flex; align-items: center; color: var(--text-3); font-size: 13px; margin: -4px 0 12px; }
+.cred-now { border-radius: 12px; padding: 12px 16px; margin-bottom: 14px; background: color-mix(in srgb, var(--ok) 12%, transparent); }
+.cred-now b { color: var(--ok); }
+.cred-now small { display: block; font-size: 13px; color: var(--text-2); }
+.cred-now.bad { background: var(--danger-soft); } .cred-now.bad b { color: var(--danger); }
+.cred-warn { display: flex; align-items: center; gap: 10px; border-radius: 10px; padding: 8px 14px; margin-bottom: 12px; font-size: 13px; background: color-mix(in srgb, #d9a440 16%, transparent); }
+.cred-c { border: 1px solid var(--line); border-radius: 12px; padding: 13px 16px; margin-bottom: 12px; }
+.cred-c.use { border-color: var(--accent); }
+.cred-r { display: flex; align-items: center; gap: 8px; min-height: 30px; }
+.cred-r > b { font-size: 14.5px; }
+.cred-tag { font-size: 12px; line-height: 20px; padding: 0 8px; border-radius: 10px; background: var(--side); color: var(--text-2); white-space: nowrap; }
+.cred-tag.u { background: var(--accent-soft); color: var(--accent); } .cred-tag.e { background: var(--danger-soft); color: var(--danger); }
+.cred-k { display: flex; align-items: center; gap: 8px; margin: 10px 0 8px; padding: 6px 8px 6px 12px; border-radius: 8px; background: var(--code-bg); }
+.cred-k code { flex: 1; min-width: 0; font: 12.5px/1.5 var(--mono); word-break: break-all; -webkit-user-select: text; user-select: text; }
+.cred-i { display: grid; grid-template-columns: 64px 1fr; gap: 2px 12px; font-size: 13px; color: var(--text-2); }
+.cred-i > span { color: var(--text-3); } .cred-i .mono { font: 12px/1.75 var(--mono); }
+.cred-none { font-size: 13px; color: var(--text-3); } .cred-none a { color: var(--accent); }
+.cred-ed { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--line); }
+.cred-ed textarea, .cred-ed input { width: 100%; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--line-strong); background: var(--bg); color: var(--text); outline: 0; resize: none; font: 12.5px/1.5 var(--mono); }
+.cred-ed textarea { height: 58px; } .cred-ed input { height: 36px; margin-top: 8px; }
+.cred-ed textarea:focus, .cred-ed input:focus { border-color: var(--accent); }
+.cred-ed .cred-r { margin-top: 8px; }
+.cred-msg { display: flex; align-items: center; gap: 8px; min-width: 0; font-size: 13px; line-height: 1.45; color: var(--text-2); word-break: break-word; } .cred-msg.bad { color: var(--danger); }

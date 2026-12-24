@@ -323,65 +323,96 @@ function grabWrapped(text, startRe) {
   return (end > 0 ? rest.slice(0, end) : rest).replace(/\s+/g, '');
 }
 
-async function startAuth(settings) {
+// 登录链接：新版 Claude Code 把它做成可以点的链接，直接取链接本身；老版本从屏幕文字里拼（终端会折行，等后面的提示出来才算完整）
+function findAuthUrl(buf) {
+  const m = /\x1b\]8;[^;]*;(https:\/\/claude\.(?:com|ai)\/[^\x07\x1b]*oauth[^\x07\x1b]*)(?:\x07|\x1b\\)/.exec(buf);
+  if (m) return m[1];
+  const text = stripAnsi(buf);
+  const at = text.search(/https:\/\/claude\.(?:com|ai)\/\S*oauth/);
+  if (at < 0 || !/\n\s*\n|Paste/.test(text.slice(at))) return null;
+  return grabWrapped(text, /https:\/\/claude\.(?:com|ai)\/\S*oauth\S*/);
+}
+
+const linkSettings = (s) => ({ host: s.host, port: s.port, username: s.user, privateKey: fs.readFileSync(s.keyPath), proxy: s.proxy, bindDirect: s.bindDirect, vpn: s.vpn });
+
+// kind：token = 生成长期令牌（claude setup-token）；login = 账号登录（claude auth login，和在终端里 /login 一样）
+async function startAuth(settings, kind = 'token') {
   cancelAuth();
-  const conn = await connect({ host: settings.host, port: settings.port, username: settings.user, privateKey: fs.readFileSync(settings.keyPath), proxy: settings.proxy, bindDirect: settings.bindDirect, vpn: settings.vpn });
-  return new Promise((resolve, reject) => {
+  const sub = kind === 'login' ? 'auth login' : 'setup-token';
+  // BROWSER=true：不让那台机器自己打开浏览器，链接统一在你面前这台电脑上打开
+  const cmd = `${PATH_PREFIX}; [ -f ~/.claude-env ] && . ~/.claude-env; unset CLAUDE_CODE_OAUTH_TOKEN ANTHROPIC_API_KEY; export BROWSER=true; claude ${sub}`;
+  let conn = null;
+  let stream;
+  if (settings.mode === 'local') {
+    if (process.platform === 'win32') throw new Error(`这台 Windows 电脑请在终端里运行 claude ${sub}`);
+    stream = await new (require('./localhost').LocalHost)().ptyExec(cmd, 60, 400);
+  } else {
+    conn = await connect(linkSettings(settings));
     const win = (hosts.get(conn) || {}).os === 'windows';
-    const cmd = win ? hostexec.psCommand("& (Join-Path $env:USERPROFILE '.local\\bin\\claude.exe') setup-token") : `${PATH_PREFIX}; [ -f ~/.claude-env ] && . ~/.claude-env; claude setup-token`;
-    conn.exec(cmd, { pty: { cols: 400, rows: 60, term: 'xterm-256color' } }, (err, stream) => {
-      if (err) { conn.end(); return reject(err); }
-      const a = { conn, stream, buf: '', closed: false };
-      auth = a;
-      conn.on('error', () => { a.closed = true; });
-      conn.on('close', () => { a.closed = true; });
-      let done = false;
-      const timer = setTimeout(() => { if (!done) { done = true; reject(new Error('获取登录链接超时')); } }, 60000);
-      stream.on('data', (d) => {
-        a.buf += d.toString('utf8');
-        if (done) return;
-        const url = grabWrapped(stripAnsi(a.buf), /https:\/\/claude\.(?:com|ai)\/\S*oauth\S*/);
-        if (url && /state=/.test(url)) {
-          done = true;
-          clearTimeout(timer);
-          resolve(url);
-        }
+    stream = await new Promise((resolve, reject) => {
+      conn.exec(win ? hostexec.psCommand(`& (Join-Path $env:USERPROFILE '.local\\bin\\claude.exe') ${sub}`) : cmd, { pty: { cols: 400, rows: 60, term: 'xterm-256color' } }, (err, st) => {
+        if (err) { conn.end(); return reject(err); }
+        resolve(st);
       });
-      stream.on('close', () => { a.closed = true; if (!done) { done = true; clearTimeout(timer); reject(new Error('登录程序意外退出：' + stripAnsi(a.buf).slice(-300))); } });
     });
+  }
+  return new Promise((resolve, reject) => {
+    const a = { conn, stream, kind, buf: '', closed: false };
+    auth = a;
+    if (conn) { conn.on('error', () => { a.closed = true; }); conn.on('close', () => { a.closed = true; }); }
+    let done = false;
+    const end = (fn, v) => { if (done) return; done = true; clearTimeout(timer); fn(v); };
+    const timer = setTimeout(() => { if (auth === a) cancelAuth(); end(reject, new Error('获取登录链接超时')); }, 60000);
+    stream.on('data', (d) => {
+      a.buf += d.toString('utf8');
+      const url = !done && findAuthUrl(a.buf);
+      if (url) end(resolve, url);
+    });
+    stream.on('close', (code) => { a.closed = true; a.code = code; end(reject, new Error('登录程序意外退出：' + stripAnsi(a.buf).slice(-300))); });
   });
 }
 
-async function writeEnv(settings, name, value) {
-  const cmd0 = `umask 077; V=$(cat); touch ~/.claude-env; grep -v "^export ${name}=" ~/.claude-env > ~/.claude-env.new; echo "export ${name}=$V" >> ~/.claude-env.new; mv ~/.claude-env.new ~/.claude-env`;
+// ---------- 保存凭证：先拿新的试着调用一次，确定不能用就不动原来的 ----------
+const envFile = (name, add) => `umask 077; touch ~/.claude-env; grep -v -e "^export ${name}=" -e "^# cr-cred ${name} " ~/.claude-env > ~/.claude-env.new${add || ''}; mv ~/.claude-env.new ~/.claude-env`;
+const dropCredCmd = (name) => envFile(name);
+const REJECTED = /\b401\b|authenticat|invalid.{0,20}(api key|token|bearer)|(token|api key).{0,20}(invalid|expired|revoked)|please run \/login|not logged in/i;
+
+async function withHost(settings, fn) {
   if (settings.mode === 'local') {
-    // 本机：直接在这台电脑上写 ~/.claude-env 并试一次
     const lh = new (require('./localhost').LocalHost)();
-    const r = await lh.exec(cmd0, value);
-    if (r.code !== 0) throw new Error(r.err || '保存凭证失败');
-    const t = await lh.exec(`${PATH_PREFIX}; [ -f ~/.claude-env ] && . ~/.claude-env; cd ~ && claude -p --no-session-persistence --output-format json`, '只回复 OK');
-    let ok = false;
-    try { ok = !parseClaudeJson(t.out).is_error; } catch (_) {}
-    if (!ok) throw new Error('凭证已保存，但测试调用 Claude 失败，请确认账号有可用的订阅或额度');
-    return;
+    return fn((cmd, stdin) => lh.exec(cmd, stdin));
   }
-  const conn = await connect({ host: settings.host, port: settings.port, username: settings.user, privateKey: fs.readFileSync(settings.keyPath), proxy: settings.proxy, bindDirect: settings.bindDirect, vpn: settings.vpn });
-  try {
-    const cmd = `umask 077; V=$(cat); touch ~/.claude-env; grep -v "^export ${name}=" ~/.claude-env > ~/.claude-env.new; echo "export ${name}=$V" >> ~/.claude-env.new; mv ~/.claude-env.new ~/.claude-env`;
-    const r = await exec(conn, cmd, value);
-    if (r.code !== 0) throw new Error(r.err || '保存凭证失败');
-    if (!(await testClaude(conn))) throw new Error('凭证已保存，但测试调用 Claude 失败，请确认账号有可用的订阅或额度');
-  } finally {
-    conn.end();
-  }
+  const conn = await connect(linkSettings(settings));
+  try { return await fn((cmd, stdin) => exec(conn, cmd, stdin)); } finally { conn.end(); }
 }
 
-async function submitCode(settings, code) {
+// how：gen = 刚生成的（一年后到期），paste = 粘贴的（不知道哪天生成）。返回 { warn }：已保存，但试的时候没得到回复（额度用完、网络不通等）
+async function saveCred(settings, name, value, how) {
+  return withHost(settings, async (run) => {
+    const t = await run(`V=$(cat); ${PATH_PREFIX}; [ -f ~/.claude-env ] && . ~/.claude-env; unset ANTHROPIC_API_KEY CLAUDE_CODE_OAUTH_TOKEN; export ${name}="$V"; cd ~; T=; command -v timeout >/dev/null 2>&1 && T="timeout 100"; echo "只回复 OK" | $T claude -p --no-session-persistence --model haiku --output-format json`, value);
+    let ok = false;
+    let why = '';
+    try { const j = parseClaudeJson(t.out); ok = !j.is_error; why = String(j.result || ''); } catch (_) { why = String(t.err || t.out || ''); }
+    // 出错信息里万一带着凭证，不显示出来
+    why = why.replace(/sk-ant-[\w-]+/g, 'sk-ant-…').trim().slice(0, 200);
+    if (!ok && REJECTED.test(why)) throw new Error('这个凭证不能用，没有保存，原来的没动。Claude 的回应：' + why);
+    const r = await run(`V=$(cat); ${envFile(name, `; { echo "# cr-cred ${name} $(date +%s) ${how}"; echo "export ${name}=$V"; } >> ~/.claude-env.new`)}`, value);
+    if (r.code !== 0) throw new Error(r.err || '保存凭证失败');
+    return { warn: ok ? '' : why || '没有得到回复' };
+  });
+}
+async function writeEnv(settings, name, value, how) {
+  const r = await saveCred(settings, name, value, how);
+  if (r.warn) throw new Error('凭证已保存，但测试调用 Claude 失败，请确认账号有可用的订阅或额度（' + r.warn + '）');
+}
+
+async function submitCode(settings, code, soft) {
   const a = auth;
   if (!a) throw new Error('请先点击"打开浏览器登录"');
   // 在浏览器里登录期间连接断了（网络中断、代理断开空闲连接）：授权码写不进去，直接说清楚，不要干等
   if (a.closed) { cancelAuth(); throw new Error('和服务器的登录连接已经断开（可能是在浏览器里停留太久或网络中断），请重新点「打开浏览器登录」再试一次'); }
   const { stream } = a;
+  const login = a.kind === 'login';
   a.buf = '';
   // 授权码和回车分开写：有的版本会把一次写进去的一大段当成粘贴，连同里面的回车一起吞掉
   stream.write(code.trim());
@@ -392,12 +423,16 @@ async function submitCode(settings, code) {
     const timer = setTimeout(() => reject(new Error(a.closed ? '和服务器的登录连接断开了，请重新点「打开浏览器登录」再试一次' : '等了 60 秒没有拿到登录结果，请重新点「打开浏览器登录」再试一次')), 60000);
     check = () => {
       const text = stripAnsi(a.buf);
+      if (login) {
+        if (/couldn.t log in|login failed|error|invalid/i.test(text)) { clearTimeout(timer); return reject(new Error('授权码无效或已过期（每个授权码只能用一次、几分钟内有效），请重新获取链接再试')); }
+        if (/login successful|logged in/i.test(text) || (a.closed && a.code === 0)) { clearTimeout(timer); return resolve(''); }
+      }
       const t = grabWrapped(text, /sk-ant-oat\S*/);
       if (t && /Store this|Use this token|CLAUDE_CODE_OAUTH_TOKEN/.test(text)) {
         clearTimeout(timer);
         return resolve(t);
       }
-      if (/error|invalid|failed/i.test(text) && !/sk-ant-/.test(text)) {
+      if (!login && /error|invalid|failed/i.test(text) && !/sk-ant-/.test(text)) {
         clearTimeout(timer);
         return reject(new Error('授权码无效或已过期（每个授权码只能用一次、几分钟内有效），请重新获取链接再试'));
       }
@@ -408,25 +443,31 @@ async function submitCode(settings, code) {
     };
     stream.on('data', check);
     stream.on('close', check);
-  }).finally(() => {
+  }).finally(async () => {
     stream.removeListener('data', check);
     stream.removeListener('close', check);
-    // 成功失败都结束这次登录：失败后要重新获取链接（旧授权码不能再用）
+    // 成功失败都结束这次登录：失败后要重新获取链接（旧授权码不能再用）。
+    // 账号登录报成功之后，等它把登录信息写完自己退出，最多等 5 秒
+    if (login && !a.closed) await new Promise((r) => { const t = setTimeout(r, 5000); stream.on('close', () => { clearTimeout(t); r(); }); });
     if (auth === a) cancelAuth();
   });
-  await writeEnv(settings, 'CLAUDE_CODE_OAUTH_TOKEN', token);
+  if (login) return {};
+  if (soft) return saveCred(settings, 'CLAUDE_CODE_OAUTH_TOKEN', token, 'gen');
+  await writeEnv(settings, 'CLAUDE_CODE_OAUTH_TOKEN', token, 'gen');
+  return {};
 }
 
 async function saveApiKey(settings, key) {
   if (!/^sk-ant-[\w-]+$/.test(key.trim())) throw new Error('API Key 格式不对，应以 sk-ant- 开头');
-  await writeEnv(settings, 'ANTHROPIC_API_KEY', key.trim());
+  await writeEnv(settings, 'ANTHROPIC_API_KEY', key.trim(), 'paste');
 }
 
 function cancelAuth() {
   if (auth) {
-    try { auth.stream.close(); auth.conn.end(); } catch (_) {}
+    try { auth.stream.close(); } catch (_) {}
+    try { if (auth.conn) auth.conn.end(); } catch (_) {}
     auth = null;
   }
 }
 
-module.exports = { parseClaudeJson, runSetup, startAuth, submitCode, saveApiKey, cancelAuth, APP_KEY, connect, FIND_CLAUDE, parseFound, usePathCmd, PATH_PREFIX };
+module.exports = { parseClaudeJson, runSetup, startAuth, submitCode, saveApiKey, saveCred, dropCredCmd, findAuthUrl, cancelAuth, APP_KEY, connect, FIND_CLAUDE, parseFound, usePathCmd, PATH_PREFIX };

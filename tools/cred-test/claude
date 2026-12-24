@@ -1,0 +1,17 @@
+#!/bin/bash
+# （SKA 在运行时换成真前缀，见 run.sh：假令牌长得太像真的会被提交检查拦下）
+# 假的 claude：令牌里带 good 能用，limit 是额度用完，其余一律拒绝。输出格式照 2.1.355 的真实输出
+case "$*" in
+  "auth login")
+    printf 'Opening browser to sign in…\r\nIf the browser didn'"'"'t open, visit:\r\n\x1b]8;;https://claude.ai/oauth/authorize?LOGINurl\x07\x1b[94mhttps://claude.ai/oauth/authorize?LOGINurl\x1b[39m\x1b]8;;\x07\r\nPaste code here if prompted > '
+    read -r c; sleep .5
+    case "$c" in *goodcode*) echo '{"claudeAiOauth":{"accessToken":"SKA-oat01-goodLoginFake0000000000000","refreshToken":"x","expiresAt":'$(( ($(date +%s)+7200)*1000 ))',"subscriptionType":"max","rateLimitTier":"default_claude_max_20x"},"mcpOAuth":{"secret":"DO-NOT-SHOW"}}' > ~/.claude/.credentials.json; echo '{"oauthAccount":{"emailAddress":"demo@example.com"}}' > ~/.claude.json; printf '\r\nLogin successful.\r\n';; *) printf "\r\nCouldn't log in: That code wasn't accepted.\r\n"; exit 1;; esac;;
+  setup-token)
+    printf '\x1b[2G\x1b[1mThis\x1b[7Gwill\x1b[12Gguide\r\r\n\r\r\nBrowser didn'"'"'t open?\r\r\n\r\r\n\x1b]8;id=fe26wn;https://claude.ai/oauth/authorize?TOKENurl\x07\x1b[38;5;248mhttps://claude.ai/oauth/authorize?TOKENurl\x1b[39m\x1b]8;;\x07\r\r\n\r\r\n\x1b[2GPaste\x1b[8Gcode\x1b[13Ghere\r\r\n>'
+    read -r c; sleep .5
+    case "$c" in *goodcode*) printf '\r\r\n\r\r\nYour\x1b[6GOAuth\x1b[12Gtoken\x1b[18G(valid\r\r\n\r\r\n\x1b[33mSKA-oat01-goodGenerated111111111111111\x1b[39m\r\r\n\r\r\nStore\x1b[7Gthis\x1b[12Gtoken\r\r\nUse\x1b[5Gthis\x1b[10Gexport\x1b[17GCLAUDE_CODE_OAUTH_TOKEN=<token>\r\r\n';; *) printf "\r\r\nOAuth error: That code wasn't accepted.\r\r\n"; sleep 20;; esac;;
+  -p*) cat >/dev/null; k="$ANTHROPIC_API_KEY$CLAUDE_CODE_OAUTH_TOKEN"
+    case "$k" in *good*) echo '{"type":"result","is_error":false,"result":"OK"}';; *limit*) echo '{"type":"result","is_error":true,"result":"You have hit your limit"}';; *) echo '{"type":"result","is_error":true,"result":"Failed to authenticate. API Error: 401 Invalid bearer token"}';; esac;;
+  "auth status") echo '{"loggedIn":true,"authMethod":"oauth_token"}';;
+  *) echo "2.1.355 (Claude Code)";;
+esac

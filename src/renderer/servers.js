@@ -1,4 +1,4 @@
-/* global api, el, esc, icon, toast, data, save, uid, live, showMenu, modal, confirmModal, promptModal, openWizard, renderAll, showView, caps, historyView, fm */
+/* global api, el, esc, icon, toast, data, save, uid, live, showMenu, modal, confirmModal, promptModal, openWizard, renderAll, showView, caps, historyView, fm, credsUi */
 'use strict';
 
 // 多台服务器：每台一份连接配置（data.servers），当前这台的配置同步在 data.settings 里，
@@ -233,7 +233,9 @@ function manageServers() {
         renderAll();
         draw();
       };
-      act.append(ren, del);
+      const cr = el('button', 'btn', '登录凭证');
+      cr.onclick = () => credsUi.open(s);
+      act.append(cr, ren, del);
       body.appendChild(row);
     }
     const add = el('button', 'btn primary', `${icon('plus')}<span>添加服务器</span>`);

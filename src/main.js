@@ -1373,6 +1373,15 @@ ipcMain.handle('setup:authStart', wrap(async () => {
 ipcMain.handle('setup:authCode', wrap((code) => setup.submitCode(remote.settings, code)));
 ipcMain.handle('setup:apiKey', wrap((key) => setup.saveApiKey(remote.settings, key)));
 ipcMain.handle('setup:cancel', () => setup.cancelAuth());
+// 「管理服务器 → 登录凭证」：server 是那台服务器的连接参数，不一定是当前这台
+const creds = require('./creds');
+const credSettings = (server) => ({ ...remote.settings, ...server });
+ipcMain.handle('creds:read', wrap(async (server) => creds.read(getConn(credSettings(server)))));
+ipcMain.handle('creds:save', wrap(async (server, kind, value) => creds.save(credSettings(server), kind, value)));
+ipcMain.handle('creds:remove', wrap(async (server, kind) => creds.remove(getConn(credSettings(server)), kind)));
+ipcMain.handle('creds:termOn', wrap(async (server) => creds.termOn(getConn(credSettings(server)))));
+ipcMain.handle('creds:authStart', wrap(async (server, kind) => ({ url: await setup.startAuth(credSettings(server), kind) })));
+ipcMain.handle('creds:authCode', wrap(async (server, code) => setup.submitCode(credSettings(server), code, true)));
 ipcMain.handle('open:external', (_e, url) => {
   if (/^https:\/\//.test(url) && !SELFTEST) shell.openExternal(url);
 });
