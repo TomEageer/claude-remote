@@ -290,7 +290,7 @@ const newUi = {
   inTab(s, tab) {
     if (tab === 'done') return s.mark === 'done';
     if (s.mark === 'done') return false;
-    if (tab === 'run') return !!live[s.id];
+    if (tab === 'run') return !!live[s.id] || away.busy(s);
     if (tab === 'todo') return s.mark === 'todo' || !!s.unread || (typeof pendingOf === 'function' && !!pendingOf(s));
     return true;
   },

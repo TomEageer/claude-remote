@@ -108,6 +108,8 @@ contextBridge.exposeInMainWorld('api', {
   usageRefresh: () => ipcRenderer.invoke('usage:refresh'),
   historyList: (folder) => ipcRenderer.invoke('history:list', folder || ''),
   historyLoad: (sid, server) => ipcRenderer.invoke('history:load', sid, server),
+  historyTail: (sid, server) => ipcRenderer.invoke('history:tail', sid, server),
+  historyRunning: () => ipcRenderer.invoke('history:running'),
   historyStat: (claudeId, server) => ipcRenderer.invoke('history:stat', claudeId, server),
   historyTitles: (ids) => ipcRenderer.invoke('history:titles', ids),
   historyFolders: () => ipcRenderer.invoke('history:folders'),

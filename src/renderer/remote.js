@@ -311,7 +311,7 @@ const remoteCtl = (() => {
     return [...data.sessions]
       .sort((a, b) => (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0) || (b.updatedAt || 0) - (a.updatedAt || 0))
       .slice(0, 100)
-      .map((s) => ({ id: s.id, title: s.title, server: servers.get(s.serverId) || '对话', serverId: s.serverId || null, groupId: s.history ? '__history' : s.groupId || null, pinned: !!s.pinned && !s.history, updatedAt: s.updatedAt, running: !!live[s.id], unread: s.unread || '', pending: (pendingOf(s) || {}).kind || '', mark: s.mark || '' }));
+      .map((s) => ({ id: s.id, title: s.title, server: servers.get(s.serverId) || '对话', serverId: s.serverId || null, groupId: s.history ? '__history' : s.groupId || null, pinned: !!s.pinned && !s.history, updatedAt: s.updatedAt, running: !!live[s.id] || away.busy(s), unread: s.unread || '', pending: (pendingOf(s) || {}).kind || '', mark: s.mark || '' }));
   }
   // 「历史版本」在手机上也是一个分组，放最后
   const groupsOf = () => [...(data.groups || []).map((g) => ({ id: g.id, name: g.name, serverId: g.serverId || null })), ...(data.sessions.some((s) => s.history) ? [{ id: '__history', name: '历史版本', fixed: true }] : [])];

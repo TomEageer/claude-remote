@@ -1,6 +1,12 @@
 # Changelog · 更新日志
 
-## 1.10.5 — 2026-12-24
+## 1.11.0 — 2026-12-24
+
+### New · 新功能
+- See replies that are running elsewhere. When the same conversation is being answered on another computer or in a terminal on the server, this computer now shows it as running, follows the text and commands as they appear, and lists its subagents and background commands. A message sent meanwhile is queued and goes out when the other side finishes. To stop it or answer a question, use the side that started it
+  看得到别处正在进行的回复。同一个对话正在另一台电脑、或者服务器终端里回复时，这边会显示运行中，跟着更新文字和命令，也能看到它派出的子助手和后台命令。这时发的消息会先排队，那边说完自动发出。停止、回答提问要在发起的那一边操作
+- "Sessions on the server" tucks away one-off sessions started automatically by background programs (scheduled jobs, bots), so they no longer bury your own conversations. One click shows them
+  「服务器上的会话」会收起后台程序自动发起的一次性会话（定时任务、机器人派出去的活），不再把你自己的对话淹没，点一下可以显示
 
 ### Fixes · 修复
 - Conversations are loaded from disk only when opened, and released again after a few idle minutes. Before, every conversation was read into memory at launch, which with a long history could crash the window and leave it blank. Large conversations are no longer rewritten in full every 2 seconds while Claude replies; searching reads files in the background

@@ -437,7 +437,7 @@ function renderItem(s) {
     it.classList.add('pending');
     if (pendingFresh(s)) { it.classList.add('blink'); it.style.cssText += ';' + animPhase(1600); }
     it.appendChild(el('span', 'unread-dot ask'));
-  } else if (live[s.id]) { const d = el('span', 'running-dot'); d.style.cssText = animPhase(2400); it.appendChild(d); }
+  } else if (live[s.id] || away.busy(s)) { const d = el('span', 'running-dot'); d.style.cssText = animPhase(2400); if (!live[s.id]) d.title = '正在别处（另一台电脑或终端）回复'; it.appendChild(d); }
   else if (s.unread) {
     // 刚完成 / 出错 / 等你处理，还没点开看过
     const dot = el('span', 'unread-dot ' + s.unread);
@@ -1117,6 +1117,7 @@ function renderMessage(s, m, index, keep) {
     if (live[s.id].status === 'compacting') w.appendChild(compactProgress(live[s.id]));
     else if (!asking && (!last || last.type !== 'text' || live[s.id].thinking || live[s.id].draft || idle || running.length)) w.appendChild(liveStatus(s, last, idle || running.length > 0, keep));
   }
+  if (isLast && !live[s.id] && away.shows(s)) w.appendChild(away.row(s, running));
   if (m.outputs && m.outputs.length) w.appendChild(renderOutputs(m.outputs));
   if (m.stopped) w.appendChild(el('div', 'note', '已停止'));
   if (m.error) {
@@ -1646,6 +1647,7 @@ function openSession(id) {
   setTimeout(() => typeof filePane !== 'undefined' && filePane.follow(), 0);
   currentId = id;
   newChatGroup = null;
+  setTimeout(() => away.poll(true), 0);
   if (typeof clearUnread === 'function') clearUnread(id);
   if (typeof seePending === 'function') seePending(findSession(id));
   renderAll();
@@ -2219,6 +2221,16 @@ async function sendMessage(payload) {
     save();
     renderQueue();
     toast('服务器上这一轮还没干完，已排队，干完会自动发出', 5000);
+    return;
+  }
+  // 别的电脑或终端里的 Claude 正在回复这个对话：排到它后面，不让两个 Claude 同时写一个对话
+  if (s && !live[s.id] && away.busy(s)) {
+    s.queue = s.queue || [];
+    s.queue.push({ id: uid(), text, files: files.map((f) => ({ name: f.name, remotePath: f.remotePath, promptPath: f.promptPath, size: f.size, status: 'done' })) });
+    if (!payload) { input.value = ''; autoGrow(); pending = []; renderAttachments(); }
+    save();
+    renderQueue();
+    toast('这个对话正在另一台电脑或终端里回复，已排队，那边说完会自动发出', 5000);
     return;
   }
   // 发之前先核对：这个对话在别处（终端、别的电脑、手机）接着聊过的话，先把最新内容同步过来

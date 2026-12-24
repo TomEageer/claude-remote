@@ -1527,6 +1527,14 @@ ipcMain.handle('history:titles', wrap(async (ids) => {
   return { titles };
 }));
 ipcMain.handle('history:load', wrap(async (sid, server) => history.loadSession(server ? getConn({ ...remote.settings, ...server }) : remote, sid)));
+// 只取最后一轮：跟着看别处正在进行的回复
+ipcMain.handle('history:tail', wrap(async (sid, server) => history.loadSession(server ? getConn({ ...remote.settings, ...server }) : remote, sid, true)));
+// 当前服务器上正开着的 Claude，去掉这个软件自己开的。没连着就不查，不为这个去连
+ipcMain.handle('history:running', wrap(async () => {
+  if (remote.state !== 'connected' || remote.isWindows()) return { skip: true, items: [] };
+  const mine = new Set([...runs.values()].map((r) => Number(r.pid) || 0));
+  return { items: (await history.runningSessions(remote)).filter((x) => !mine.has(x.pid)) };
+}));
 ipcMain.handle('history:folders', wrap(async () => ({ items: await history.listFolders(remote) })));
 
 // ---------- 全局能力：MCP 服务器、Skill、Claude Code 插件 ----------

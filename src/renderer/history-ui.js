@@ -125,9 +125,10 @@ const historyView = {
     }
   },
 
+  showAuto: false, // 后台程序自动发起的一次性会话，默认收起
   visible() {
     const f = this.filter;
-    return (this.items || []).filter((x) => !f || `${x.title} ${x.first} ${x.cwd}`.toLowerCase().includes(f));
+    return (this.items || []).filter((x) => this.showAuto || !x.auto || this.imported(x.id)).filter((x) => !f || `${x.title} ${x.first} ${x.cwd}`.toLowerCase().includes(f));
   },
 
   render() {
@@ -141,6 +142,7 @@ const historyView = {
     all.disabled = !left;
     all.querySelector('span').textContent = left ? `全部导入（${left}）` : '都已导入';
     box.innerHTML = '';
+    this.renderAuto();
     if (!list.length) { box.innerHTML = `<div class="fm-empty">${this.items.length ? '没有匹配的会话' : this.folder ? `「${esc(this.short(this.folder))}」和它的子文件夹里没有 Claude Code 会话` : '服务器上还没有 Claude Code 会话'}</div>`; return; }
     for (const x of list) {
       const done = this.imported(x.id);
@@ -167,6 +169,19 @@ const historyView = {
       }
       box.appendChild(c);
     }
+  },
+
+  // 「收起了 N 个后台程序的会话」那一行
+  renderAuto() {
+    const box = document.querySelector('#hi-list');
+    const n = (this.items || []).filter((x) => x.auto && !this.imported(x.id)).length;
+    if (!n) return;
+    const row = el('div', 'hi-auto', `<span>${this.showAuto ? '包含' : '已收起'} ${n >= 300 ? '最近 300' : n} 个后台程序自动发起的会话</span>`);
+    row.title = '定时任务、机器人派出去的一次性会话，不是人聊的';
+    const b = el('button', 'link-btn', this.showAuto ? '收起' : '显示');
+    b.onclick = () => { this.showAuto = !this.showAuto; this.render(); };
+    row.appendChild(b);
+    box.appendChild(row);
   },
 
   groupId() {
@@ -273,6 +288,8 @@ async function syncBeforeSend(s) {
         b.recap = a.recap;
         if (s.id === currentId && typeof renderAll === 'function') renderAll();
       }
+      // 同一轮，但上次看到的只是一半（那时别处还没回复完）：换成完整的
+      else if (!live[s.id] && away.merge(s, { ...h, messages: h.messages.slice(h.messages.map((m) => m.role).lastIndexOf('user')) }) && s.id === currentId) renderAll();
       save(s.id);
       return false;
     }
