@@ -1,5 +1,19 @@
 # Changelog · 更新日志
 
+## 1.11.1 — 2026-12-24
+
+### New · 新功能
+- Manage servers → Sign-in: see which credential Claude uses on each server (long-lived token, account sign-in or API key), where it is stored and when it expires; show, copy, update or delete it. A new one is tried first and only replaces the old one if it is not rejected. One click makes `claude` in that server's terminal use the same token
+  「管理服务器 → 登录凭证」：每台服务器上 Claude 用的是哪个登录（长期令牌、账号登录、API Key）、存在哪、什么时候到期，都能看到，也能显示、复制、更新、删除。新的会先试着调用一次，确定不能用就不动旧的。还可以一键让终端里的 claude 也用同一个令牌
+
+### Improvements · 改进
+- Phone page: your message appears the moment you send it, with "thinking" right below; one that did not get through stays with the reason and can be resent. Replies fade in at an even pace and the page follows smoothly. Conversations open with what you last saw, then update. Messages sent during a reply are shown at once
+  手机页面：按下发送，自己的话立刻出现，下面马上接「思考中」；没送到的留在原地写明原因，可以重发。回复的文字匀速淡入，页面平滑跟着走。打开对话先显示上次看到的内容再更新。回复途中追加的话也立刻显示
+
+### Fixes · 修复
+- "Open browser to sign in" timed out with recent Claude Code versions, because the format of the sign-in link changed
+  新版 Claude Code 换了登录链接的格式，点「打开浏览器登录」会一直等到超时
+
 ## 1.11.0 — 2026-12-24
 
 ### New · 新功能
