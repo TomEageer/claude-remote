@@ -560,6 +560,10 @@ async function runClaude({ sessionId, claudeId, isNew, fork, prompt, model, effo
       if (d.parent_tool_use_id) return;
       run.tokEst = true;
       countTok('add', d.estimated_tokens_delta || 0);
+    } else if (d.type === 'system' && (d.subtype === 'model_refusal_fallback' || d.subtype === 'model_refusal_no_fallback')) {
+      // 选的模型的安全检查拦下了这条消息，Claude Code 自己换了个模型回答（或者没换、直接不答）：要告诉用户，不能悄悄换
+      if (d.parent_tool_use_id) return;
+      emit({ type: 'modelswap', from: d.original_model || d.originalModel || '', to: d.subtype === 'model_refusal_fallback' ? d.fallback_model || d.fallbackModel || '' : '' });
     } else if (d.type === 'system' && d.subtype === 'status') {
       emit({ type: 'status', status: d.status || null });
     } else if (d.type === 'system' && d.subtype === 'compact_boundary') {
@@ -689,7 +693,12 @@ async function runClaude({ sessionId, claudeId, isNew, fork, prompt, model, effo
     runs.delete(sessionId);
     releaseIdle();
     if (run.stopped) emit({ type: 'stopped' });
-    else if (!gotResult) {
+    else if (!gotResult && code === undefined) {
+      // 没有退出码 = SSH 通道没等到 Claude 退出就断了（网络抖动、代理切换、电脑休眠），不是 Claude 出错。
+      // 服务器上的 Claude 会接着把这一轮干完并写进记录：界面那边盯着它，从记录里把内容取回来
+      logRun(sessionId, run, '连接断开，没收到退出码');
+      emit({ type: 'error', lost: true, pid: Number(run.pid) || 0, message: '和服务器的连接断了，正在从服务器取回这一轮的内容…' });
+    } else if (!gotResult) {
       emit({
         type: 'error',
         message: explainFailure(stderr, code),
@@ -1442,6 +1451,14 @@ ipcMain.handle('history:stat', wrap(async (claudeId, server) => {
   const out = r.out || '';
   return { size: parseInt(out.trim(), 10) || 0, model: (/"model":"(claude-[a-zA-Z0-9.-]+)"/.exec(out) || [])[1] || '' };
 }));
+// 断线那一轮的 Claude 还在不在服务器上跑、记录写到多大了
+ipcMain.handle('history:alive', wrap(async (claudeId, pid, server) => {
+  if (!UUID_RE.test(claudeId || '')) throw new Error('会话编号不合法');
+  const conn = server ? getConn({ ...remote.settings, ...server }) : remote;
+  const n = Number(pid) || 0;
+  const r = await conn.exec(`f=$(ls "\${CLAUDE_CONFIG_DIR:-$HOME/.claude}"/projects/*/${claudeId}.jsonl 2>/dev/null | head -1); [ -n "$f" ] && wc -c < "$f" || echo 0; ${n ? `kill -0 ${n} 2>/dev/null && echo RUN` : ':'}; true`);
+  return { size: parseInt((r.out || '').trim(), 10) || 0, running: /RUN/.test(r.out || '') };
+}));
 ipcMain.handle('history:titles', wrap(async (ids) => {
   const list = (Array.isArray(ids) ? ids : []).filter((x) => UUID_RE.test(x)).slice(0, 300);
   if (!list.length) return { titles: {} };
@@ -1910,9 +1927,19 @@ ipcMain.handle('preview:stat', wrap(async (remotePath) => {
   const st = await remote.stat(remotePath);
   return { ver: Number(st.mtime || 0) + ':' + st.size };
 }));
+// 回复里提到的一批路径在不在：界面只把真实存在的做成链接
+ipcMain.handle('files:exist', wrap(async (paths) => {
+  const list = (Array.isArray(paths) ? paths : []).slice(0, 400).map((p) => (typeof p === 'string' && p.length < 1000 && !/[\r\n\0]/.test(p) ? p : ''));
+  const abs = await Promise.all(list.map((p) => (p ? remote.resolve(p) : '')));
+  if (remote.isLocal) return { found: await Promise.all(abs.map((p) => !!p && fs.promises.access(remote.native(p)).then(() => true, () => false))) };
+  const r = await remote.exec('while IFS= read -r p; do if [ -n "$p" ] && [ -e "$p" ]; then echo 1; else echo 0; fi; done', abs.map((p) => (p ? remote.toShell(p) : '')).join('\n') + '\n');
+  const found = (r.out || '').trim().split(/\s+/).map((x) => x === '1');
+  if (found.length !== list.length) throw new Error('没查到');
+  return { found };
+}));
 ipcMain.handle('preview:fetch', wrap(async (remotePath, opts) => {
   remotePath = await remote.resolve(remotePath);
-  const st = await remote.stat(remotePath);
+  const st = await remote.stat(remotePath).catch((e) => { throw /no such file|ENOENT/i.test(e.message) ? new Error('服务器上没有这个文件（可能已经删掉或移走了）：' + remotePath) : e; });
   if (st.isDirectory()) throw new Error('这是一个文件夹');
   if (st.size > PREVIEW_LIMIT) throw new Error('文件超过 300MB，请下载后查看');
   if (opts && opts.maxSize && st.size > opts.maxSize) throw new Error('文件太大');

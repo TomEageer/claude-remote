@@ -60,9 +60,16 @@ async function resolveRemote(p) {
   return `${base.replace(/\/+$/, '')}/${p.replace(/^\.\//, '')}`;
 }
 
+// 打开、下载前先看一眼还在不在：不在就直说，不弹保存框也不开一个报错的预览
+async function mustExist(p) {
+  const full = await resolveRemote(p);
+  const r = await api.filesExist([full]).catch(() => null);
+  if (r && r.ok && !r.found[0]) throw new Error('服务器上没有这个文件（可能已经删掉或移走了）：' + full);
+  return full;
+}
 async function openFile(p) {
   try {
-    openPreview(await resolveRemote(p));
+    openPreview(await mustExist(p));
   } catch (e) {
     toast(e.message, 4000);
   }
@@ -70,16 +77,117 @@ async function openFile(p) {
 
 async function downloadPath(p) {
   try {
-    return downloadFile(await resolveRemote(p));
+    return downloadFile(await mustExist(p));
   } catch (e) {
     toast(e.message, 4000);
   }
 }
 
+// ---------- 回复里提到的文件在不在 ----------
+// 只有真的存在的才做成链接。Claude 说的路径可能早被删了（临时图片）、只是举例，或者只写了个文件名、目录是软件猜的：
+// 以前不管在不在都做成链接，点开才发现没有。写全了路径的先显示成链接，查到不在就变回普通文字；
+// 靠猜的反过来：先是普通文字，查到真有才变成链接
+const pathSeen = new Map(); // 服务器|路径 → { ok, at }
+const pathWait = new Set(); // 等着查的节点
+let pathTimer = 0;
+const seenKey = (p) => `${data.currentServer || ''}|${p}`;
+// 查到过在的记 5 分钟，不在的只记 10 秒（可能马上就生成出来）
+function seenPath(p) {
+  const x = pathSeen.get(seenKey(p));
+  return x && Date.now() - x.at < (x.ok ? 300000 : 10000) ? x.ok : null;
+}
+const isAbsPath = (p) => /^(?:\/|~\/|[A-Za-z]:[\\/])/.test(p);
+const joinDir = (dir, p) => dir.replace(/\/+$/, '') + '/' + p.replace(/^\.\//, '');
+const DEAD_TIP = '服务器上没有这个文件：可能已经删掉或移走了';
+
+// 给一段提到文件的文字生成节点。cands：可能的完整路径，按可能性排；sure：路径是原文写全的，不是猜的
+// make(path)：在的时候显示成什么；plain()：不在的时候显示成什么
+function pathNode(cands, sure, make, plain) {
+  const hit = cands.find((p) => seenPath(p));
+  const dead = !hit && cands.every((p) => seenPath(p) === false);
+  const node = hit ? make(hit) : sure && !dead ? make(cands[0]) : plain();
+  node._path = { cands, sure, make, plain, state: hit ? 'ok' : dead ? 'dead' : 'wait' };
+  if (dead && sure) { node.classList.add('flink-dead'); node.title = DEAD_TIP; }
+  if (!hit) { node.classList.add('path-ref'); if (!dead) queuePath(node); }
+  return node;
+}
+function queuePath(node) {
+  pathWait.add(node);
+  if (!pathTimer) pathTimer = setTimeout(checkPaths, 200);
+}
+function swapPath(node, state, hit) {
+  const x = node._path;
+  if (x.state === state) return;
+  const next = state === 'ok' ? x.make(hit) : x.plain();
+  next._path = { ...x, state };
+  if (state !== 'ok') next.classList.add('path-ref');
+  if (state === 'dead' && x.sure) { next.classList.add('flink-dead'); next.title = DEAD_TIP; }
+  node.replaceWith(next);
+}
+async function checkPaths() {
+  pathTimer = 0;
+  // 流式回复里没写完的半截路径、已经不在画面上的，不用查
+  const nodes = [...pathWait].filter((n) => n.isConnected);
+  pathWait.clear();
+  const ask = [...new Set(nodes.flatMap((n) => n._path.cands))].filter((p) => seenPath(p) === null);
+  const server = data.currentServer;
+  for (let i = 0; i < ask.length; i += 300) {
+    const part = ask.slice(i, i + 300);
+    const r = await api.filesExist(part).catch(() => null);
+    if (!r || !r.ok || server !== data.currentServer) return; // 没查成（没连上、换了服务器）：保持原样
+    part.forEach((p, k) => pathSeen.set(seenKey(p), { ok: r.found[k], at: Date.now() }));
+  }
+  for (const n of nodes) {
+    if (!n.isConnected) continue;
+    const seen = n._path.cands.map((p) => (pathSeen.get(seenKey(p)) || {}).ok);
+    const k = seen.indexOf(true);
+    if (k >= 0) swapPath(n, 'ok', n._path.cands[k]); else swapPath(n, 'dead');
+  }
+}
+// 一轮结束：刚才还没有的文件可能已经生成了，画面上的再查一遍
+function recheckPaths() {
+  document.querySelectorAll('#messages .path-ref').forEach((n) => { if (n._path) { n._path.cands.forEach((p) => { if (seenPath(p) === false) pathSeen.delete(seenKey(p)); }); queuePath(n); } });
+}
+// 这个对话里 Claude 实际读写过的文件，最近的在前：只写了文件名时，到这里面找它真正的位置
+let touched = { key: '', list: [] };
+function touchedFiles() {
+  const s = typeof currentId !== 'undefined' && currentId ? findSession(currentId) : null;
+  if (!s) return [];
+  const last = s.messages[s.messages.length - 1] || {};
+  const key = `${s.id}|${s.messages.length}|${(last.blocks || []).length}|${(last.outputs || []).length}`;
+  if (touched.key === key) return touched.list;
+  const out = new Set();
+  const cwd = s.cwd || (typeof chatCwd === 'function' && chatCwd()) || '';
+  const add = (p) => { if (typeof p === 'string' && p && p.length < 500) { if (isAbsPath(p)) out.add(p); else if (cwd) out.add(joinDir(cwd, p)); } };
+  for (let i = s.messages.length - 1; i >= 0 && out.size < 3000; i--) {
+    const m = s.messages[i];
+    (m.outputs || []).forEach((f) => add(f.path));
+    (m.files || []).forEach((f) => add(f.remotePath));
+    const blocks = m.blocks || [];
+    for (let j = blocks.length - 1; j >= 0; j--) {
+      const inp = blocks[j].type === 'tool' && blocks[j].input;
+      if (!inp) continue;
+      add(inp.file_path); add(inp.notebook_path);
+      if (typeof inp.command === 'string') { TEXT_PATH_RE.lastIndex = 0; (inp.command.match(TEXT_PATH_RE) || []).forEach(add); }
+    }
+  }
+  touched = { key, list: [...out] };
+  return touched.list;
+}
+// 没写全的路径可能在哪：前面刚提到的目录、对话的工作文件夹、Claude 实际碰过的同名文件
+function guessPaths(p, dir) {
+  const rel = p.replace(/^\.\//, '');
+  const cwd = typeof chatCwd === 'function' ? chatCwd() : null;
+  const out = [dir, cwd].filter(Boolean).map((d) => joinDir(d, rel));
+  if (!/^\.\.\//.test(rel)) touchedFiles().filter((x) => x.endsWith('/' + rel)).slice(0, 3).forEach((x) => out.push(x));
+  return [...new Set(out)];
+}
+
 // ---------- 回复里的文件路径变成链接 ----------
 const KNOWN_EXT = Object.keys(KIND_OF).join('|');
 const CODE_PATH_RE = new RegExp(`^(?:~?/)?[^\\s<>|"'*?]*\\.(?:${KNOWN_EXT})$`, 'i');
-const TEXT_PATH_RE = new RegExp(`(?:(?:~|/home|/root|/tmp|/srv|/opt|/data|/var|/Users)/|[A-Za-z]:[\\\\/])[^\\s<>|"'*?，。；：、）)]*\\.(?:${KNOWN_EXT})(?![A-Za-z0-9])`, 'gi');
+// 前面紧挨着字母、数字、斜杠的不算开头：/private/tmp/a.png 不能从中间截成 /tmp/a.png，网址里的 /home/a.png 也不是服务器上的路径
+const TEXT_PATH_RE = new RegExp(`(?<![A-Za-z0-9_.~$}/\\\\:-])(?:(?:~|/[A-Za-z0-9_.-]+)/|[A-Za-z]:[\\\\/])[^\\s<>|"'*?，。；：、）)]*\\.(?:${KNOWN_EXT})(?![A-Za-z0-9])`, 'gi');
 
 // 文件链接：点文字下载，点右边的眼睛预览
 function makeLink(path, text) {
@@ -101,7 +209,30 @@ function linkifyPaths(root) {
     if (code.closest('pre')) return;
     const t = code.textContent.trim();
     if (t.length > 300 || !CODE_PATH_RE.test(t) || /^https?:/i.test(t)) return;
-    code.replaceWith(makeLink(t, t));
+    if (!isAbsPath(t) && !t.includes('/')) return; // 只有文件名的，下面连同前面提到的目录一起判断
+    const cands = isAbsPath(t) ? [t] : guessPaths(t);
+    if (cands.length) code.replaceWith(pathNode(cands, isAbsPath(t), (p) => makeLink(p, t), () => el('code', '', esc(t))));
+  });
+  // [文字](路径) 和 ![图](路径)：指向服务器上文件的
+  const local = (u) => {
+    if (!u || /^(?:[a-z][a-z0-9+.-]+:|#|\/\/)/i.test(u)) return '';
+    try { u = decodeURI(u); } catch (_) {}
+    return u.replace(/#.*$/, '').replace(/(?::\d+)+$/, '');
+  };
+  root.querySelectorAll('a[href]').forEach((a) => {
+    const p = local(a.getAttribute('href'));
+    const text = a.textContent;
+    const cands = p && (isAbsPath(p) ? [p] : guessPaths(p));
+    if (!cands || !cands.length || /\/$/.test(p)) return;
+    a.replaceWith(pathNode(cands, isAbsPath(p), (x) => { const l = makeLink(x, text); l.querySelector('a').title = x; return l; }, () => el('span', '', esc(text))));
+  });
+  root.querySelectorAll('img[src]').forEach((img) => {
+    const p = local(img.getAttribute('src'));
+    const cands = p && (isAbsPath(p) ? [p] : guessPaths(p));
+    if (!cands || !cands.length) return;
+    const name = img.alt || baseName(p);
+    // 图片一律等查到真有才显示；没有就写明，不留一个裂开的图标
+    img.replaceWith(pathNode(cands, false, (x) => inlineImage(x, name), () => { const n = el('span', 'flink-dead', esc(`${name}（图片不在了）`)); n.title = p; return n; }));
   });
   // 普通文字里的绝对路径
   const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
@@ -119,13 +250,24 @@ function linkifyPaths(root) {
     let m;
     while ((m = TEXT_PATH_RE.exec(text))) {
       frag.appendChild(document.createTextNode(text.slice(last, m.index)));
-      frag.appendChild(makeLink(m[0], m[0]));
+      { const p = m[0]; frag.appendChild(pathNode([p], true, (x) => makeLink(x, p), () => el('span', '', esc(p)))); }
       last = m.index + m[0].length;
     }
     frag.appendChild(document.createTextNode(text.slice(last)));
     node.replaceWith(frag);
   }
   linkifyBareNames(root);
+}
+
+function inlineImage(path, name) {
+  const w = el('span', 'md-img');
+  const img = document.createElement('img');
+  img.alt = name;
+  img.title = '点击预览：' + path;
+  img.onclick = () => openFile(path);
+  w.appendChild(img);
+  api.previewFetch(path, { maxSize: 20 * 1024 * 1024 }).then((r) => { if (r.ok) img.src = r.url; else w.replaceChildren(makeLink(path, name)); }).catch(() => w.replaceChildren(makeLink(path, name)));
+  return w;
 }
 
 // 单独写出来的文件名（「文件在 /home/x/目录：」下一行才是「报告.xlsx」）：
@@ -151,18 +293,20 @@ function linkifyBareNames(root) {
   });
   const nodes = [];
   while (walker.nextNode()) nodes.push(walker.currentNode);
-  const fallback = typeof chatCwd === 'function' ? chatCwd() : null;
   for (const node of nodes) {
     const text = node.nodeValue;
     // 已经是链接的路径：是目录就记下来，本身不用再处理
+    if (node.parentElement.closest('.path-ref, .flink-dead')) continue;
     const link = node.parentElement.closest('a.flink');
     if (link) { if (looksLikeDir(link.dataset.path)) lastDir = link.dataset.path; continue; }
     BARE_NAME_RE.lastIndex = 0;
     const hasName = BARE_NAME_RE.test(text);
     if (!hasName) { noteDirs(text); continue; }
     noteDirs(text);
-    const dir = lastDir || fallback;
-    if (!dir) continue;
+    if (node.parentElement.closest('a')) continue;
+    const code = node.parentElement.closest('code');
+    const inCode = !!code && code.textContent.trim() === text.trim() && !/\s/.test(text.trim());
+    if (code && !inCode) continue; // 一整条命令里的文件名不拆开
     BARE_NAME_RE.lastIndex = 0;
     const frag = document.createDocumentFragment();
     let last = 0;
@@ -170,13 +314,14 @@ function linkifyBareNames(root) {
     while ((m = BARE_NAME_RE.exec(text))) {
       const start = m.index + m[1].length;
       frag.appendChild(document.createTextNode(text.slice(last, start)));
-      frag.appendChild(makeLink(dir.replace(/\/+$/, '') + '/' + m[2], m[2]));
+      const name = m[2];
+      const cands = guessPaths(name, lastDir);
+      frag.appendChild(cands.length ? pathNode(cands, false, (p) => { const l = makeLink(p, name); l.querySelector('a').title = '点击下载：' + p; return l; }, () => el(inCode ? 'code' : 'span', '', esc(name))) : document.createTextNode(name));
       last = start + m[2].length;
     }
     frag.appendChild(document.createTextNode(text.slice(last)));
     // 行内代码里只写了文件名：整个 code 换成链接
-    const code = node.parentElement.closest('code');
-    if (code && code.textContent.trim() === text.trim()) code.replaceWith(frag); else node.replaceWith(frag);
+    if (inCode) code.replaceWith(frag); else node.replaceWith(frag);
   }
 }
 

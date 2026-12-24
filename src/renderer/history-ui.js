@@ -253,6 +253,7 @@ async function noteServerState(sid) {
 async function syncBeforeSend(s) {
   if (!s || !s.claudeId || !s.started || s.pendingFork || s._syncing) return false;
   if (typeof tmuxUi !== 'undefined' && tmuxUi.on(s)) return false; // tmux 模式本来就是实时同步的
+  if (lostMsg(s)) return false; // 断线那一轮正在取回，归 recoverLost 管
   s._syncing = true;
   try {
     const st = await Promise.race([api.historyStat(s.claudeId, srvOf(s)).catch(() => null), new Promise((r) => setTimeout(() => r(null), 6000))]);
@@ -282,6 +283,77 @@ async function syncBeforeSend(s) {
     toast(`这个对话在别处又聊了 ${more} 轮，已先同步最新内容`, 5000);
     return true;
   } finally { delete s._syncing; }
+}
+
+// ---------- 断线后取回 ----------
+// 回复到一半连接断了：服务器上的 Claude 会接着干完并写进记录。隔一会儿看一次，记录变长了就取回来，
+// 直到它的进程结束、记录也不再变
+const lostMsg = (s) => { const m = s && s.messages && s.messages[s.messages.length - 1]; return m && m.lost ? m : null; };
+const recovering = new Map(); // 对话 → { busy: 服务器上确认还在跑 }
+function recoverLost(s) {
+  const last = lostMsg(s);
+  if (!last || recovering.has(s.id)) return;
+  const st = { busy: false, size: -1, same: 0, miss: 0, got: false, from: Date.now() };
+  recovering.set(s.id, st);
+  const again = (ms) => setTimeout(tick, ms);
+  const paint = () => { save(s.id); if (s.id === currentId && !live[s.id]) renderAll(); };
+  const done = () => {
+    recovering.delete(s.id);
+    delete last.lost;
+    delete last.lostPid;
+    if (st.got) { delete last.error; toast(`「${s.title}」断线时没收完的回复，已从服务器取回`, 5000); }
+    else last.error = '和服务器的连接断了，这一轮没能取回来。网络恢复后可以右键这个对话选「从服务器重新载入」，或者重新发一次。';
+    paint();
+    if (typeof runFinished === 'function') runFinished(s, last);
+    if (s.queue && s.queue.length) { const next = s.queue.shift(); save(s.id); renderQueue(); sendMessage({ text: next.text, files: next.files, sid: s.id }); }
+  };
+  async function tick() {
+    if (findSession(s.id) !== s || lostMsg(s) !== last || live[s.id]) { recovering.delete(s.id); return; }
+    const r = await api.historyAlive(s.claudeId, last.lostPid, srvOf(s)).catch(() => null);
+    if (!r || !r.ok) { if (++st.miss > 40) return done(); return again(15000); }
+    st.miss = 0;
+    st.busy = r.running;
+    if (r.size !== st.size) {
+      const h = await api.historyLoad(s.claudeId, srvOf(s)).catch(() => null);
+      if (!h || !h.ok) return again(10000);
+      if (lostMsg(s) !== last || live[s.id]) { recovering.delete(s.id); return; }
+      st.size = r.size;
+      st.same = 0;
+      const lastUser = (l) => [...l].reverse().find((m) => m.role === 'user');
+      const mine = lastUser(s.messages), theirs = lastUser(h.messages), reply = h.messages[h.messages.length - 1];
+      // 只换断线那一条回复的内容，前面的（缩略图、用量、产物卡片）原样留着；对不上是同一轮就不动
+      if (mine && theirs && (mine.text || '').trim() === (theirs.text || '').trim() && reply.role === 'assistant' && reply.blocks.length) {
+        last.blocks = reply.blocks;
+        if (reply.anchor) { last.anchor = reply.anchor; last.anchorSid = reply.anchorSid; }
+        st.got = true;
+        s.srvSize = r.size;
+      }
+      last.error = r.running ? '和服务器的连接断过，服务器上的 Claude 还在接着干，新内容会自动取回来' : '和服务器的连接断了，正在从服务器取回这一轮的内容…';
+      paint();
+    } else st.same++;
+    if (!r.running && st.same >= 1) return done();
+    if (Date.now() - st.from > 6 * 3600 * 1000) return done();
+    again(!r.running ? 3000 : st.same > 20 ? 60000 : 10000);
+  }
+  again(1500);
+}
+
+// 以前从服务器导入时混进来的内部记录（后台任务通知、打断标记、压缩摘要）：从本地对话里清掉，前后两段回复接起来
+const PHANTOM_RE = /^\s*(?:\[Request interrupted by user[^\]\n]*\]|(?:<task-notification>[\s\S]*?<\/task-notification>\s*)+|This session is being continued from a previous conversation that ran out of context\.[\s\S]*)\s*$/;
+// 从服务器导入的消息没有时间（ts 是 0），在这边亲手发的都有：只清导入来的，你自己粘贴发出去的不动
+const isPhantom = (m) => m.role === 'user' && !m.ts && !(m.files || []).length && PHANTOM_RE.test(m.text || '');
+function dropPhantoms(s) {
+  if (!Array.isArray(s.messages) || !s.messages.some(isPhantom)) return 0;
+  const out = [];
+  let n = 0;
+  for (const m of s.messages) {
+    if (isPhantom(m)) { n++; continue; }
+    const p = out[out.length - 1];
+    if (n && m.role === 'assistant' && p && p.role === 'assistant') out[out.length - 1] = { ...p, ...m, blocks: [...(p.blocks || []), ...(m.blocks || [])], tasks: [...(p.tasks || []), ...(m.tasks || [])], outputs: [...(p.outputs || []), ...(m.outputs || [])] };
+    else out.push(m);
+  }
+  s.messages = out;
+  return n;
 }
 
 document.querySelector('#btn-history').onclick = () => showView('history');

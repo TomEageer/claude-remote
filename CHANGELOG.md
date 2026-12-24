@@ -1,5 +1,23 @@
 # Changelog · 更新日志
 
+## 1.10.5 — 2026-12-24
+
+### Fixes · 修复
+- When the connection to the server drops mid-reply, the app no longer says "Claude exited abnormally (code undefined)". Claude keeps working on the server; the app now watches it and pulls the rest of the reply back automatically. Messages sent meanwhile are queued and go out when that turn finishes
+  回复到一半和服务器的连接断了，不再报「Claude 异常退出（代码 undefined）」。服务器上的 Claude 其实还在接着干，现在会盯着它，自动把剩下的内容取回来；这期间发的消息先排队，干完自动发出
+- File names and paths in replies become links only when the file really exists on the server; missing ones show as plain text. Paths are no longer cut in the middle (/private/tmp/a.png used to become /tmp/a.png), and a bare file name is matched to the file Claude actually worked on
+  回复里的文件名和路径，只有服务器上真的有才变成链接，没有的显示为普通文字。路径不再被从中间截断（/private/tmp/a.png 以前会变成 /tmp/a.png）；只写了文件名的，会去找 Claude 实际读写过的那个文件
+- Images and links written in Markdown that point to files on the server now work: images show in place, links open
+  回复里用图片、链接写法指向服务器文件的，现在图片直接显示，链接能点开（以前是裂图、点了没反应）
+- Conversations loaded from the server no longer contain Claude Code's internal records ("[Request interrupted by user]", <task-notification>, compaction summaries). Those already imported are cleaned up at startup
+  从服务器载入的对话不再混进 Claude Code 的内部记录（[Request interrupted by user]、<task-notification>、压缩摘要）；以前已经混进来的，启动时自动清掉
+- After each turn the app records how far the server's copy has got, so "this conversation continued elsewhere" is no longer reported by mistake
+  每轮结束后记下服务器上的进度，不再误报「这个对话在别处又聊了 N 轮」
+- When the selected model's safety check blocks a message and Claude Code switches to another model by itself, the conversation says so. The "actual model differs" notice now compares the exact version, not just the family
+  选的模型的安全检查拦下消息、Claude Code 自动换了别的模型时，对话里会写明。「实际用的模型和选的不一样」的提示现在比到具体版本（以前选 Opus 5.6、实际跑 5.5 不会提示）
+- Choosing a model on the phone or from the slash menu stores the exact version shown, so it no longer drifts when a new version comes out
+  在手机上、斜杠菜单里选模型，记下的是当时显示的具体版本，不会等新版本出来后自己变
+
 ## 1.10.4 — 2026-12-06
 
 ### Fixes · 修复

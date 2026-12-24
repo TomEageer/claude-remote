@@ -511,6 +511,8 @@ body[data-view="files"] .chat-part, body[data-view="plugins"] .chat-part, body[d
 .flink-eye { display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 20px; border-radius: 5px; color: var(--text-3); flex: none; }
 .flink-eye:hover { color: var(--accent); background: var(--accent-soft); }
 .flink-eye .svg { width: 15px; height: 15px; }
+.flink-dead { color: var(--text-3); cursor: default; }
+.md-img img { cursor: zoom-in; border-radius: 8px; }
 .orow .flink-wrap { min-width: 0; flex: 0 1 auto; }
 .orow .flink { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; word-break: normal; border-bottom: 0; }
 .orow .flink span { overflow: hidden; text-overflow: ellipsis; }

@@ -446,7 +446,7 @@ const remoteCtl = (() => {
         if (req.sid && !findSession(req.sid)) return { ok: false, message: '这个对话已经不在了' };
         const target = req.sid ? findSession(req.sid) : null;
         // 「默认」记成它现在实际对应的型号：不然它会跟着服务器上 Claude Code 的默认变（在终端里敲过 /model 就变了）
-        const picked = req.model === 'default' ? (m && m.resolved ? with1m(m.resolved) : defaultModel()) : req.model;
+        const picked = req.model === 'default' ? (m && m.resolved ? with1m(m.resolved) : defaultModel()) : pinModel(req.model);
         if (target) {
           if (req.model) target.model = picked;
           if (req.effort !== undefined) target.effort = req.effort || '';

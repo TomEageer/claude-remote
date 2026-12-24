@@ -1641,7 +1641,7 @@ function openSession(id) {
   if (typeof side !== 'undefined') { side.renderButtons(); side.renderPanel(); }
   if (typeof tmuxUi !== 'undefined') { tmuxUi.ensureWatching(findSession(id)); tmuxUi.renderAsk(); }
   // 打开对话时顺手核对一次：在别处接着聊过就把最新内容同步过来
-  if (typeof syncBeforeSend === 'function') { const so = findSession(id); if (so && so.started && !live[id]) syncBeforeSend(so); }
+  if (typeof syncBeforeSend === 'function') { const so = findSession(id); if (so && so.started && !live[id]) { if (lostMsg(so)) recoverLost(so); else syncBeforeSend(so); } }
   $('#input').focus();
 }
 
@@ -1828,8 +1828,9 @@ async function settleSessionModel(s, forSend) {
 function migrateSessionModels() {
   let n = 0;
   for (const s of data.sessions || []) {
-    if (knownModel(s.model)) continue;
     const m = lastUsedModel(s);
+    // 记成系列名的：定在它上一轮实际用的那个版本上（同一个系列才算）
+    if (knownModel(s.model) && (/^claude-/.test(s.model) || !m || typeof familyOf !== 'function' || familyOf(s.model) !== familyOf(m))) continue;
     if (m) { s.model = m; n++; }
   }
   return n;
@@ -1850,7 +1851,7 @@ function syncRunModel(s) {
     if (live[s.id] !== lv) return true; // 这一轮已经结束：下一轮启动时自然用新的
     if (lv.syncWant !== want) return syncRunModel(s); // 等的这会儿又改了一次
     lv.syncing = null;
-    if (r && r.ok) { lv.model = model; lv.effort = effort; lv.modelStale = false; return true; }
+    if (r && r.ok) { lv.model = model; lv.effort = effort; lv.modelStale = false; if (s.lastInit) s.lastInit.model = model; return true; }
     lv.modelStale = true;
     return false;
   })();
@@ -1969,9 +1970,16 @@ function syncRunModelUi(s) {
   if (!live[s.id]) return;
   syncRunModel(s).then((ok) => { if (!ok && live[s.id]) toast(`「${s.title}」这一轮还在跑，它用的 Claude Code 不支持中途换模型：这一轮结束后才会换成 ${modelLabel(s.model)}`, 7000); });
 }
+// 系列名（opus、sonnet）会随着新版本发布指到别的型号上：记到对话上时换成界面上正显示的那个具体版本
+function pinModel(id) {
+  if (!id || /^claude-/.test(id) || id === 'default') return id;
+  const info = modelInfo(id);
+  return info && /^claude-/.test(info.resolved || '') ? with1m(modelBase(info.resolved)) : id;
+}
 function setModel(id, sid) {
   const s = modelTarget(sid);
   if (s === false) return toast('这个对话已经不在了');
+  id = pinModel(id);
   // 选的是「默认」（斜杠菜单里有这一项）：记成它现在实际对应的型号，显示的和实际用的才是同一个
   if (id === 'default') { const d = modelInfo('default'); id = d && d.resolved ? with1m(d.resolved) : defaultModel(); }
   const cur = effortOf(s);
@@ -2189,6 +2197,16 @@ async function sendMessage(payload) {
     toast('已排队，这一轮回复完会自动发出，发出前可以撤回');
     return;
   }
+  // 断线那一轮，服务器上的 Claude 确认还在跑：排到它后面
+  if (s && !live[s.id] && typeof recovering !== 'undefined' && (recovering.get(s.id) || {}).busy) {
+    s.queue = s.queue || [];
+    s.queue.push({ id: uid(), text, files: files.map((f) => ({ name: f.name, remotePath: f.remotePath, promptPath: f.promptPath, size: f.size, status: 'done' })) });
+    if (!payload) { input.value = ''; autoGrow(); pending = []; renderAttachments(); }
+    save();
+    renderQueue();
+    toast('服务器上这一轮还没干完，已排队，干完会自动发出', 5000);
+    return;
+  }
   // 发之前先核对：这个对话在别处（终端、别的电脑、手机）接着聊过的话，先把最新内容同步过来
   // 最多等 2.5 秒：服务器慢的时候不能让回车像没反应一样，等不到就直接发（核对结果作废，不会回头盖掉这条）
   if (s && s._sendWait) return toast('正在核对这个对话的最新内容，马上发出…', 2500);
@@ -2348,9 +2366,12 @@ function onRunEventInner({ sessionId, ev }) {
         if (ev.slashCommands.some((n) => !known.has(n))) loadModels(true, true);
       }
       if (ev.model && lv.model) {
-        // 核对：Claude 这一轮实际用的模型，和这个对话选的是不是同一个系列。不是就明说，而且不拿它当「选的那个名字对应的型号」记下来
-        const want = typeof familyOf === 'function' ? familyOf((modelInfo(lv.model) || {}).resolved || lv.model) : '';
-        const got = typeof familyOf === 'function' ? familyOf(ev.model) : '';
+        // 核对：Claude 这一轮实际用的模型和这个对话选的是不是同一个。选的是具体版本就比到版本，选的是系列名（opus）只比系列。
+        // 不是就明说，而且不拿它当「选的那个名字对应的型号」记下来
+        const bare = (id) => modelBase(id).replace(/-\d{8}$/, '');
+        const exact = /^claude-/.test(lv.model);
+        const want = exact ? bare(lv.model) : typeof familyOf === 'function' ? familyOf((modelInfo(lv.model) || {}).resolved || lv.model) : '';
+        const got = exact ? bare(ev.model) : typeof familyOf === 'function' ? familyOf(ev.model) : '';
         if (want && got && want !== got) {
           if (lv.warnedModel !== ev.model) { lv.warnedModel = ev.model; toast(`注意：「${s.title}」这一轮实际在用 ${prettyModel(ev.model)}，不是选的 ${modelLabel(lv.model)}`, 9000); }
         } else {
@@ -2496,6 +2517,12 @@ function onRunEventInner({ sessionId, ev }) {
     case 'ratelimit':
       if (typeof recordRateLimit === 'function') recordRateLimit(ev.info, lv.model, s.serverId);
       break;
+    case 'modelswap':
+      msg.blocks.push({ type: 'text', text: ev.to
+        ? `> ${prettyModel(ev.from)} 的安全检查拦下了这条消息，Claude Code 自动换成 **${prettyModel(ev.to)}** 来回答。你选的模型没有变。`
+        : `> ${prettyModel(ev.from)} 的安全检查拦下了这条消息，没有回答。可以换个说法，或者换个模型再试。` });
+      lv.newText = true;
+      break;
     case 'compacted':
       msg.blocks.push({ type: 'text', text: '已压缩上下文：之前的对话已经总结成一份摘要，后面接着聊不受影响，占用的上下文会明显下降。' });
       s.usage = null;
@@ -2516,6 +2543,7 @@ function onRunEventInner({ sessionId, ev }) {
       break;
     case 'error':
       msg.error = ev.message;
+      if (ev.lost) { msg.lost = true; msg.lostPid = ev.pid || 0; }
       if (ev.sessionExists) s.started = true;
       if (ev.sessionMissing) s.started = false;
       break;
@@ -2530,7 +2558,7 @@ function onRunEventInner({ sessionId, ev }) {
       msg.blocks.forEach((b) => { if (b.ask && b.ask.state === 'pending') b.ask.state = 'expired'; if (b.plan && b.plan.state === 'pending') b.plan.state = 'expired'; if (b.perm && b.perm.state === 'pending') b.perm.state = 'expired'; });
       if (typeof side !== 'undefined') side.runEnded(s, msg);
       // 完成标记和 webhook 通知（自己点了停止的不算）
-      if (!msg.stopped && typeof runFinished === 'function') runFinished(s, msg);
+      if (!msg.stopped && !msg.lost && typeof runFinished === 'function') runFinished(s, msg);
       // 这一轮结束时还没报告结束的后台任务：随这一轮一起结束了
       s.messages.forEach((x) => (x.tasks || []).forEach((t) => { if (t.status === 'running') { t.status = msg.stopped ? 'stopped' : 'ended'; t.end = Date.now(); } }));
       if (s.merged && s.merged.length) {
@@ -2559,6 +2587,8 @@ function onRunEventInner({ sessionId, ev }) {
           if (s.id === currentId) renderTitle();
         });
       }
+      if (typeof recheckPaths === 'function') recheckPaths(); // 刚才还没有、这一轮里生成出来的文件
+      if (msg.lost && typeof recoverLost === 'function') { recoverLost(s); break; } // 断线：排队的消息等这一轮取回来再发，免得两个 Claude 同时写一个对话
       // 有排队的消息：接着发下一条
       if (s.queue && s.queue.length) {
         const next = s.queue.shift();
@@ -2579,7 +2609,13 @@ function onRunEvent(p) {
     onRunEventInner(p);
   } catch (e) {
     console.error('处理回复事件出错', e);
-    if (p && p.ev && p.ev.type === 'end') { finishLiveFallback(p.sessionId); if (typeof noteServerState === 'function') { const fs = findSession(p.sessionId); if (fs) delete fs._noSync; setTimeout(() => noteServerState(p.sessionId), 600); setTimeout(() => noteServerState(p.sessionId), 4500); } }
+    if (p && p.ev && p.ev.type === 'end') finishLiveFallback(p.sessionId);
+  }
+  // 每一轮结束都记下服务器上的记录写到哪了：之后只有别处又聊过才需要重新读
+  if (p && p.ev && p.ev.type === 'end' && typeof noteServerState === 'function') {
+    const fs = findSession(p.sessionId);
+    if (fs) delete fs._noSync;
+    for (const ms of [600, 4500]) setTimeout(() => { if (!live[p.sessionId]) noteServerState(p.sessionId); }, ms);
   }
 }
 function finishLiveFallback(sid) {
@@ -3660,6 +3696,7 @@ document.addEventListener('DOMContentLoaded', async function init() {
     save();
   }
   // 没记模型的老对话按各自上一轮实际用的模型定下来（每次启动都看一眼，没有要整理的就什么都不做）
+  try { for (const s of data.sessions || []) if (typeof dropPhantoms === 'function' && dropPhantoms(s)) save(s.id); } catch (e) { console.error('清理内部记录失败', e); }
   try { if (migrateSessionModels()) save(); } catch (e) { console.error('整理对话模型失败', e); }
   // 上次异常退出时还在"回复中"的工具，标记为结束
   for (const s of data.sessions) {
@@ -3682,6 +3719,8 @@ document.addEventListener('DOMContentLoaded', async function init() {
     for (const x of data.sessions) if (!x.history && !live[x.id] && /（(编辑|回退)前[^）]*）$/.test(x.title || '')) { x.history = { kind: 'old', at: Date.now() }; x.pinned = false; }
     save();
   }
+  // 上次断线还没取回来就关了软件：接着取
+  setTimeout(() => { const s = findSession(currentId); if (s && typeof lostMsg === 'function' && lostMsg(s) && !live[s.id]) recoverLost(s); }, 5000);
   await migrateLocalServers();
   renderServerSwitcher();
   renderSidebar();

@@ -87,6 +87,8 @@ contextBridge.exposeInMainWorld('api', {
   uploadTo: (uploadId, localPath, dir) => ipcRenderer.invoke('files:uploadTo', { uploadId, localPath, dir }),
   downloadDir: (dir) => ipcRenderer.invoke('files:downloadDir', dir),
   previewFetch: (p, opts) => ipcRenderer.invoke('preview:fetch', p, opts),
+  filesExist: (paths) => ipcRenderer.invoke('files:exist', paths),
+  historyAlive: (id, pid, server) => ipcRenderer.invoke('history:alive', id, pid, server),
   previewStat: (p) => ipcRenderer.invoke('preview:stat', p),
   previewDrop: (localPath) => ipcRenderer.invoke('preview:drop', localPath),
   onPreviewProgress: (cb) => ipcRenderer.on('preview:progress', (_e, p) => cb(p)),

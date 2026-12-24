@@ -1,6 +1,32 @@
 // 读取服务器上 Claude Code 自己保存的会话（~/.claude/projects/<目录>/<会话ID>.jsonl），
 // 列表与解析都在服务器上用 python3 完成，只把精简后的结果传回来。
 
+// 一条「用户」记录里，人真正说的话。Claude Code 会把很多自己用的东西也记成用户消息：后台任务结束的通知、
+// 「被用户打断」的标记、压缩上下文后的摘要、系统提醒、斜杠命令的回显。这些都不是人发的，不能当成聊天内容，也不能算轮数。
+// 系统提醒可能和人说的话记在同一条里：只去掉提醒，留下人说的
+const USER_TEXT = String.raw`
+import re
+NOTE_RE = re.compile(r'^\s*(?:<task-notification>.*?</task-notification>\s*)+$', re.S)
+LEAD_RE = re.compile(r'^\s*<(system-reminder|local-command-[a-z]+|command-[a-z]+)>.*?</\1>\s*', re.S)
+def user_text(d):
+    if d.get('isMeta') or d.get('isCompactSummary'): return ''
+    kind = (d.get('origin') or {}).get('kind') if isinstance(d.get('origin'), dict) else None
+    if kind == 'task-notification': return ''
+    content = (d.get('message') or {}).get('content')
+    parts = [content] if isinstance(content, str) else [c.get('text') or '' for c in (content or []) if isinstance(c, dict) and c.get('type') == 'text']
+    out = []
+    for p in parts:
+        while True:
+            m = LEAD_RE.match(p)
+            if not m: break
+            p = p[m.end():]
+        p = p.strip()
+        if not p or p.startswith(('[Request interrupted by user', 'Caveat:', '<command-', '<local-command', '<system-reminder')): continue
+        if kind != 'human' and NOTE_RE.match(p): continue
+        out.append(p)
+    return '\n'.join(out).strip()
+`;
+
 // 列出会话：标题、第一句话、所在目录、时间、消息条数。
 // FOLDER（脚本前面拼进来）不为空时只列这个文件夹和它下面子文件夹里的会话：
 // Claude Code 按目录存（~/.claude/projects/<把路径里非字母数字换成 - >/），先按目录名筛，再用记录里的 cwd 确认
@@ -10,14 +36,6 @@ root = os.path.join(os.path.expanduser(os.environ.get('CLAUDE_CONFIG_DIR') or '~
 folder = os.path.expanduser(FOLDER).rstrip('/') if FOLDER else ''
 prefix = re.sub(r'[^a-zA-Z0-9]', '-', folder) if folder else ''
 out = []
-SKIP = ('<command-', '<local-command', 'Caveat:', '<system-reminder')
-
-def text_of(content):
-    if isinstance(content, str): return content
-    if isinstance(content, list):
-        parts = [c.get('text', '') for c in content if isinstance(c, dict) and c.get('type') == 'text']
-        return '\n'.join(p for p in parts if p)
-    return ''
 
 for f in glob.glob(os.path.join(glob.escape(root), '*', '*.jsonl')):
     if prefix and not os.path.basename(os.path.dirname(f)).startswith(prefix): continue
@@ -38,8 +56,8 @@ for f in glob.glob(os.path.join(glob.escape(root), '*', '*.jsonl')):
                 if not info['cwd'] and d.get('cwd'): info['cwd'] = d['cwd']
                 if d.get('isSidechain') is False: side = False
                 if t == 'user' and not d.get('isMeta') and not d.get('isSidechain'):
-                    txt = text_of((d.get('message') or {}).get('content')).strip()
-                    if txt and not txt.startswith(SKIP):
+                    txt = user_text(d)
+                    if txt:
                         info['prompts'] += 1
                         if not info['first']: info['first'] = re.split(r'\n+\[我(?:上传了|附上了)', txt)[0][:200] or '（附件）'
                 elif t == 'assistant' and not d.get('isSidechain'):
@@ -63,7 +81,6 @@ sid = sys.argv[1]
 files = glob.glob(os.path.join(glob.escape(root), '*', sid + '.jsonl'))
 if not files: print(json.dumps({'error': 'not found'})); sys.exit(0)
 f = files[0]
-SKIP = ('<command-', '<local-command', 'Caveat:', '<system-reminder')
 msgs = []; tools = {}; cwd = ''; titles = {}; model = ''
 
 def cut(s, n):
@@ -132,12 +149,12 @@ with open(f, encoding='utf-8', errors='replace') as fh:
                         tur = d.get('toolUseResult')
                         if isinstance(tur, dict) and tur.get('resolvedModel'): b['model'] = tur['resolvedModel']
                 continue
-            txt = content if isinstance(content, str) else '\n'.join(c.get('text', '') for c in (content or []) if isinstance(c, dict) and c.get('type') == 'text')
-            txt = (txt or '').strip()
-            if not txt or txt.startswith(SKIP): continue
+            txt = user_text(d)
+            if not txt: continue
             txt, att = split_attach(txt)
             msgs.append({'role': 'user', 'text': txt, 'files': [{'name': a['name'], 'remotePath': a['path']} for a in att], 'ts': 0})
         elif t == 'assistant' and isinstance(content, list):
+            if msg.get('model') == '<synthetic>': continue # Claude Code 自己补的占位回复，不是模型说的
             # 这段对话（主线）最后实际用的模型：导入后接着聊要用它，不能换成别的
             if isinstance(msg.get('model'), str) and msg['model'].startswith('claude-'): model = msg['model']
             a = assistant()
@@ -163,7 +180,7 @@ const SID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 // folder：只看这个文件夹（含子文件夹）；路径作为 Python 字符串拼进脚本（JSON 字符串就是合法的 Python 字符串），不经过 shell
 async function listSessions(remote, folder) {
-  const r = await remote.exec(`${PY} -`, `FOLDER = ${JSON.stringify(String(folder || ''))}\n` + LIST_SCRIPT);
+  const r = await remote.exec(`${PY} -`, `FOLDER = ${JSON.stringify(String(folder || ''))}\n` + USER_TEXT + LIST_SCRIPT);
   if (r.code !== 0) throw new Error(/not found|xcode-select|developer tools/i.test(r.err) ? '服务器上没有 python3，无法读取会话（Mac 上可以运行 xcode-select --install 安装）' : (r.err || '读取失败').slice(-300));
   return JSON.parse(r.out);
 }
@@ -204,7 +221,7 @@ async function listFolders(remote) {
 
 async function loadSession(remote, sid) {
   if (!SID_RE.test(sid)) throw new Error('会话编号不合法');
-  const r = await remote.exec(`${PY} - ${sid}`, LOAD_SCRIPT);
+  const r = await remote.exec(`${PY} - ${sid}`, USER_TEXT + LOAD_SCRIPT);
   if (r.code !== 0) throw new Error((r.err || '读取失败').slice(-300));
   const j = JSON.parse(r.out);
   if (j.error) throw new Error('服务器上找不到这个会话');

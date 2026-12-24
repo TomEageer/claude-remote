@@ -940,7 +940,7 @@ function pathRegexes() {
   if (!pathRes || pathRes.ext !== ext) pathRes = {
     ext,
     code: new RegExp(`^(?:~?/)?[^\\s<>|"'*?]*\\.(?:${ext})$`, 'i'),
-    text: new RegExp(`(?:(?:~|/home|/root|/tmp|/srv|/opt|/data|/var|/Users)/)[^\\s<>|"'*?，。；：、）)]*\\.(?:${ext})(?![A-Za-z0-9])`, 'gi'),
+    text: new RegExp(`(?:(?:~|/home|/root|/tmp|/private|/mnt|/Volumes|/srv|/opt|/data|/var|/Users)/)[^\\s<>|"'*?，。；：、）)]*\\.(?:${ext})(?![A-Za-z0-9])`, 'gi'),
   };
   return pathRes;
 }
@@ -964,6 +964,7 @@ function linkifyPaths(root) {
     const frag = document.createDocumentFragment();
     let last = 0;
     n.nodeValue.replace(re.text, (m, at) => {
+      if (at && /[A-Za-z0-9_.~$}/\\:-]/.test(n.nodeValue[at - 1])) return; // 从别的路径、网址中间截出来的，不是真的位置
       frag.appendChild(document.createTextNode(n.nodeValue.slice(last, at)));
       frag.appendChild(fileLink(m, m));
       last = at + m.length;
