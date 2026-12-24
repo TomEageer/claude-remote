@@ -407,6 +407,8 @@ async function runClaude({ sessionId, claudeId, isNew, fork, prompt, model, effo
     `export PATH="$HOME/.local/bin:$PATH"`,
     `[ -f ~/.claude-env ] && . ~/.claude-env`,
     // Windows（Git Bash）上要拿真正的 Windows 进程号，停止时用 taskkill 结束整个进程树
+    // 报上自己的名字：不报的话 Claude Code 把会话记成「程序调用」，终端里的 /resume 列表会把它藏起来，在服务器上就找不到
+    'export CLAUDE_CODE_ENTRYPOINT=claude-remote',
     `echo "__PID__$( [ -r /proc/$$/winpid ] && cat /proc/$$/winpid || echo $$ ) $(date +%s)"`,
     `exec claude ${args.map(shQuote).join(' ')}`,
   ].join('; ');
@@ -992,7 +994,7 @@ ipcMain.handle('claude:run', async (_e, args) => {
   const sid = args && args.sessionId;
   // 同一个对话上一轮还没收尾（还在扫描产出文件、等进程退出），或者正在启动：告诉界面「忙」，由界面转成排队
   if (runs.has(sid) || starting.has(sid)) return { ok: false, busy: true, message: '这个对话正在回复中' };
-  if (claudeTermOf.has(sid)) return { ok: false, message: '这个对话正在「终端」视图里使用：切回「聊天」后再发' };
+  if (claudeTermOf.has(sid)) return { ok: false, message: '终端里的 Claude 还在回复这个对话，等它说完再发' };
   const st = { cancelled: false };
   starting.set(sid, st);
   let timer;
@@ -2116,6 +2118,15 @@ ipcMain.handle('update:check', () => checkForUpdates(true));
 // 重启安装更新的有些路径不走正常退出流程：先等后台存盘写完
 ipcMain.handle('update:install', async () => { await writeQueue.flushAll(); quitting = true; return appUpdater.install(); });
 ipcMain.handle('app:version', () => currentVersion());
+// 这台电脑的硬件编号（只取哈希）：「迁移助理」、整盘拷贝会把软件数据原样搬到另一台电脑，靠它认出换了电脑
+ipcMain.handle('app:machineId', async () => {
+  const run = (cmd, args) => new Promise((ok) => require('child_process').execFile(cmd, args, { timeout: 5000, windowsHide: true }, (_e, out) => ok(String(out || ''))));
+  let id = '';
+  if (process.platform === 'darwin') id = (/"IOPlatformUUID" = "([^"]+)"/.exec(await run('/usr/sbin/ioreg', ['-rd1', '-c', 'IOPlatformExpertDevice'])) || [])[1] || '';
+  else if (process.platform === 'win32') id = (/MachineGuid\s+REG_SZ\s+(\S+)/.exec(await run('reg', ['query', 'HKLM\\SOFTWARE\\Microsoft\\Cryptography', '/v', 'MachineGuid'])) || [])[1] || '';
+  else { try { id = fs.readFileSync('/etc/machine-id', 'utf8').trim(); } catch (_) {} }
+  return id ? crypto.createHash('sha256').update('claude-remote|' + id).digest('hex').slice(0, 16) : '';
+});
 // 更新日志（随软件一起打包）：更新后弹窗告诉用户这次改了什么
 ipcMain.handle('app:changelog', () => { try { return fs.readFileSync(path.join(__dirname, '..', 'CHANGELOG.md'), 'utf8'); } catch (_) { return ''; } });
 // 还没装的新版本：从 GitHub 发布页取说明（每个版本的说明就是更新日志里那一段），拼成和更新日志一样的格式

@@ -17,6 +17,16 @@
   选的模型的安全检查拦下消息、Claude Code 自动换了别的模型时，对话里会写明。「实际用的模型和选的不一样」的提示现在比到具体版本（以前选 Opus 5.6、实际跑 5.5 不会提示）
 - Choosing a model on the phone or from the slash menu stores the exact version shown, so it no longer drifts when a new version comes out
   在手机上、斜杠菜单里选模型，记下的是当时显示的具体版本，不会等新版本出来后自己变
+- Conversations started in the app now show up in the terminal's /resume list on the server (Claude Code used to hide them as "started by a program"). For older ones, "How to find this conversation in the terminal" gives a command that opens them directly, and says which account to log in with
+  在软件里开始的对话，现在服务器终端的 /resume 列表里能看到了（以前被 Claude Code 当成「程序调用」藏了起来）。更早的对话，在「终端里怎么找到这个对话」里有一条能直接打开它的命令，并写明要用哪个账号登录
+- Importing a conversation from the server keeps you on the list, so several can be imported in a row; reopening the list shows it at once and refreshes in the background
+  从服务器导入会话后留在列表页，可以接着导下一个；再次打开列表先显示上次的内容，后台刷新
+- Switching between Chat and Terminal, or to another conversation and back, no longer restarts the terminal
+  「聊天 / 终端」来回切、切到别的对话再回来，终端不再重新加载
+- On this computer's own terminal, a single press of Esc is delivered immediately (it used to be held back until the next key, and the text typed after it could be lost)
+  本机终端里单独按 Esc 立刻生效（以前要等按下一个键才送出去，紧接着打的字还可能丢）
+- Two computers with the same copied data (for example after Migration Assistant) no longer kick each other off phone remote control: a copied computer gets its own identity; if both already share one, the app stops and asks which one should change
+  两台电脑的数据是同一份时（比如用过「迁移助理」），手机远程不再互相抢连接：认出是拷过来的就自动换新身份；已经在抢的，会停下来问你给哪台换
 
 ## 1.10.4 — 2026-12-06
 

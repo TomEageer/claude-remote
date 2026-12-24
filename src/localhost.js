@@ -58,8 +58,13 @@ pat = re.compile(rb'\\x1b\\]crresize;(\\d+);(\\d+)\\x07')
 buf = b''
 while True:
     try:
-        r, _, _ = select.select([fd, 0], [], [])
+        r, _, _ = select.select([fd, 0], [], [], 0.03 if buf else None)
     except InterruptedError:
+        continue
+    if not r and buf:
+        # 单独按下的 Esc：后面 30 毫秒没有别的，就不是改窗口大小的指令，立刻送进去
+        os.write(fd, buf)
+        buf = b''
         continue
     if fd in r:
         try:

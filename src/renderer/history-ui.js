@@ -36,14 +36,15 @@ const historyView = {
       v.dataset.built = '1';
     }
     // 换了服务器：上一台的文件夹不适用
-    if (this.server !== data.currentServer) { this.server = data.currentServer; this.folder = ''; this.folders = []; }
+    if (this.server !== data.currentServer) { this.server = data.currentServer; this.folder = ''; this.folders = []; this.items = null; }
+    else if (this.items) { this.render(); this.reload(true); return; } // 刚看过的列表先原样显示，后台悄悄刷新
     this.reload();
   },
 
-  async reload() {
-    this.items = null;
+  async reload(quiet) {
+    if (!quiet) this.items = null;
     this.error = '';
-    this.render();
+    if (!quiet) this.render();
     if (this.demo) {
       // 功能介绍：不连服务器，用演示数据
       await new Promise((r) => setTimeout(r, 400));
@@ -53,7 +54,7 @@ const historyView = {
       return this.render();
     }
     const c = await api.connect();
-    if (!c.ok) { this.error = '连接服务器失败：' + c.message; return this.render(); }
+    if (!c.ok) { if (quiet) return; this.error = '连接服务器失败：' + c.message; return this.render(); }
     const folder = this.folder;
     const r = await api.historyList(folder);
     if (folder !== this.folder) return; // 读的过程中又换了文件夹
@@ -66,7 +67,8 @@ const historyView = {
         r.items.forEach((x) => { if (x.cwd) n[x.cwd] = (n[x.cwd] || 0) + 1; });
         this.folders = Object.entries(n).filter(([p]) => !/^\/(tmp|private|var\/folders)\//.test(p) && !/\/\.claude\//.test(p)).sort((a, b) => b[1] - a[1]);
       }
-    } else this.error = r.message;
+    } else if (quiet) return;
+    else this.error = r.message;
     this.render();
   },
 
@@ -160,7 +162,7 @@ const historyView = {
         act.appendChild(b);
       } else {
         const b = el('button', 'btn primary', '导入');
-        b.onclick = async () => { const s = await this.importOne(x); if (s) openSession(s.id); };
+        b.onclick = () => this.importOne(x); // 导入后留在这一页，可以接着导下一个；这一行的按钮变成「打开」
         act.appendChild(b);
       }
       box.appendChild(c);
@@ -253,6 +255,7 @@ async function noteServerState(sid) {
 async function syncBeforeSend(s) {
   if (!s || !s.claudeId || !s.started || s.pendingFork || s._syncing) return false;
   if (typeof tmuxUi !== 'undefined' && tmuxUi.on(s)) return false; // tmux 模式本来就是实时同步的
+  if (typeof termView !== 'undefined' && termView.holds(s.id)) return false; // 终端还开着：由终端那边同步
   if (lostMsg(s)) return false; // 断线那一轮正在取回，归 recoverLost 管
   s._syncing = true;
   try {

@@ -121,6 +121,7 @@ contextBridge.exposeInMainWorld('api', {
   capsDetail: (a) => ipcRenderer.invoke('caps:detail', a),
   checkUpdate: () => ipcRenderer.invoke('update:check'),
   installUpdate: () => ipcRenderer.invoke('update:install'),
+  machineId: () => ipcRenderer.invoke('app:machineId'),
   appVersion: () => ipcRenderer.invoke('app:version'),
   changelog: () => ipcRenderer.invoke('app:changelog'),
   releaseNotes: () => ipcRenderer.invoke('app:releaseNotes'),

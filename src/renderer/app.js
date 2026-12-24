@@ -2170,6 +2170,8 @@ async function sendMessage(payload) {
   }
 
   let s = findSession(payload ? payload.sid : currentId);
+  // 这个对话的终端还开着（切回聊天时没关）：先让终端里的 Claude 退出、把内容同步过来，再由聊天接着发
+  if (s && typeof termView !== 'undefined' && termView.holds(s.id) && !(await termView.release(s.id, !!payload))) return;
   // 在「历史版本」里的对话接着发消息：说明还要用，回到原来的分组
   if (s && s.history) { delete s.history; delete s.order; renderSidebar(); }
   // 标了完成的对话又发消息：说明还没完，放回列表

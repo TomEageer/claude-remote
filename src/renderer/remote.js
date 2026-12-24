@@ -104,8 +104,51 @@ const remoteCtl = (() => {
     return u;
   }
 
+  // ---------- 两台电脑用了同一个身份 ----------
+  // 软件数据被整个拷到另一台电脑（Mac 的迁移助理、克隆硬盘）后，两台的 hostId 一样，中转只留一个在线，
+  // 两边就不停互相踢，手机跟着在两台之间来回跳。认得出是拷过来的，就给这台换新身份；认不出就停手，问用户
+  let machineDone = null;
+  let kicks = [];
+  let yielded = false; // 已经让给另一台了：不再自动重连
+  function newIdentity() {
+    const c = cfg();
+    c.hostId = randId();
+    delete c.hostSk;
+    delete c.hostPk;
+    c.devices = [];
+    pairKeys.clear();
+    yielded = false;
+    kicks = [];
+    save();
+  }
+  async function checkMachine() {
+    const id = await api.machineId().catch(() => '');
+    const c = cfg();
+    if (!id || c.machine === id) return;
+    const moved = !!c.machine && !!c.hostId;
+    c.machine = id;
+    if (moved) {
+      const had = devices().length;
+      newIdentity();
+      if (had) toast('这台电脑上的数据是从另一台拷过来的，手机远程已换成新的身份，不会和原来那台抢连接。要用手机连这台，请在「设置 → 远程控制」重新扫码', 12000);
+    }
+    save();
+  }
+  async function askConflict() {
+    const r = await modal({
+      title: '另一台电脑在用同一个远程身份',
+      body: '<p style="margin:4px 0 10px">两台电脑的软件数据是同一份（比如用「迁移助理」搬过来的），手机分不清该连哪台，两边会不停抢连接。这台已经先停下，不再抢了。</p><p class="help" style="margin:0">给<b>其中一台</b>换个新身份就好：换的那台要用手机重新扫一次码，另一台不用动。</p>',
+      buttons: [{ text: '先不管', value: '' }, { text: '这台不换，继续连', value: 'keep' }, { text: '这台换新身份', cls: 'primary', value: 'new' }],
+    });
+    if (r === 'new') { newIdentity(); start(); toast('已换成新身份。用手机连这台：设置 → 远程控制 → 添加手机', 8000); }
+    else if (r === 'keep') { start(); toast('这台继续连。请到另一台电脑上选「这台换新身份」，不然还会互相抢', 8000); }
+  }
+
   function start() {
+    if (!machineDone) { machineDone = checkMachine().catch(() => {}); machineDone.then(() => { machineDone = Promise.resolve(); machineDone.ok = true; start(); }); return; }
+    if (!machineDone.ok) return;
     stop(true);
+    yielded = false;
     const c = cfg();
     try { pruneTemp(); } catch (_) {}
     api.keepAwake(!!(c.on && relayHttp() && c.token && c.keepAwake !== false));
@@ -137,10 +180,23 @@ const remoteCtl = (() => {
       } else if (f.t === 'peer') peer(f.deviceId, f.on);
       else if (f.t === 'msg') onMessage(f.from, f.box);
     };
-    sock.onclose = () => {
+    sock.onclose = (e) => {
       if (ws !== sock) return;
       ws = null;
       online.clear();
+      if (e && e.reason === 'replaced') {
+        kicks = kicks.filter((t) => Date.now() - t < 120000).concat(Date.now());
+        if (kicks.length >= 2) {
+          kicks = [];
+          yielded = true;
+          setState('error', '另一台电脑在用同一个远程身份，这台已停止连接，免得互相抢。给其中一台换新身份就能同时用');
+          askConflict();
+          return;
+        }
+        setState('error', '被另一台电脑挤下线了，正在重连…');
+        retryTimer = setTimeout(start, 5000);
+        return;
+      }
       setState('error', state === 'on' ? '和中转服务器断开了，正在重连…' : '连不上中转服务器，正在重试…');
       retryTimer = setTimeout(start, Math.min(30000, 1000 * 2 ** retry++));
     };
@@ -156,9 +212,9 @@ const remoteCtl = (() => {
     if (pingAt && pingAt > lastRx && now - pingAt > 20000) { pingAt = 0; const w = ws; w.onclose && w.onclose(); try { w.close(); } catch (_) {} return; }
     if (now - lastRx > 12000 && !(pingAt > lastRx)) { pingAt = now; try { ws.send('{"t":"ping"}'); } catch (_) {} }
   }, 5000);
-  window.addEventListener('online', () => { if (cfg().on && state !== 'on') { retry = 0; start(); } });
+  window.addEventListener('online', () => { if (cfg().on && state !== 'on' && !yielded) { retry = 0; start(); } });
   // 电脑睡醒、解锁：旧连接多半已经断了但还没发现，直接重连，不等心跳超时和重试间隔
-  api.onWake(() => { if (cfg().on) { retry = 0; start(); } });
+  api.onWake(() => { if (cfg().on && !yielded) { retry = 0; start(); } });
 
   function stop(quiet) {
     clearTimeout(retryTimer);

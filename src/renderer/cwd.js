@@ -125,9 +125,11 @@ async function sessionHomeInfo(s) {
   const same = cur && r.dir === cur.replace(/[^A-Za-z0-9]/g, '-');
   const home = r.cwd || r.dir;
   const sp = (p) => esc(shortPath(p, remoteInfo.home));
+  const who = srv && srv.mode !== 'local' && srv.user ? srv.user : '';
   const body = `<p class="help" style="margin:0 0 10px">Claude Code 把会话记录存在<b>开始时所在的文件夹</b>，终端里的 <code>claude --resume</code> 列表只列当前文件夹里开始的会话。</p>
+    ${who ? `<p class="help" style="margin:0 0 10px">要用和软件相同的账号登录服务器：<b>${esc(who)}</b>。换成别的账号（比如 root）看到的是那个账号自己的会话，找不到这个。</p>` : ''}
     <p class="help" style="margin:0 0 6px">这个对话的记录在：<b>${sp(home)}</b>${same ? '（就是现在运行的文件夹）' : `<br />现在运行的文件夹是：<b>${sp(cur)}</b>，所以在这里的终端列表里看不到它`}</p>
-    <p class="help" style="margin:0">任何文件夹里都可以直接恢复：<code>claude --resume ${esc(s.claudeId)}</code></p>`;
+    <p class="help" style="margin:0">1.10.5 之前开始的对话，<code>/resume</code> 列表不会列出来（Claude Code 把它们当成程序调用），用这条命令直接打开：<br /><code>cd ${esc(home)} && claude --resume ${esc(s.claudeId)}</code></p>`;
   const buttons = [{ text: '知道了', value: false }];
   if (!same && cur) buttons.push({ text: '把记录挪到现在的文件夹', cls: 'primary', value: true });
   const v = await modal({ title: '终端里怎么找到这个对话', body, buttons });

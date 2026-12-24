@@ -1794,6 +1794,9 @@ body.win-hidden *, body.win-hidden *::before, body.win-hidden *::after { animati
 .term-view { display: none; }
 #main.term-mode #scroller, #main.term-mode #composer-wrap { display: none !important; }
 #main.term-mode .term-view { display: flex; flex-direction: column; flex: 1; min-height: 0; margin: 0 16px 14px; border-radius: 12px; overflow: hidden; background: #141416; box-shadow: var(--shadow); }
+/* 每个终端一个 .tv-wrap，切走时只是藏起来 */
+.term-view .tv-wrap { display: flex; flex-direction: column; flex: 1; min-height: 0; }
+.term-view .tv-wrap.hidden { display: none; }
 .term-view .tv-head { display: flex; align-items: center; gap: 8px; padding: 7px 12px; background: #1f1f23; color: #d6d6dc; font-size: 12px; flex: none; }
 .term-view .tv-head .svg { width: 14px; height: 14px; color: #6fd3a0; }
 .term-view .tv-what { font-family: var(--mono, monospace); color: #b8b8c0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 320px; }
