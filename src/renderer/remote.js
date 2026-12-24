@@ -364,6 +364,8 @@ const remoteCtl = (() => {
       act: live[s.id] ? act : '',
       turnAt: live[s.id] && last && last.role === 'assistant' ? last.ts || 0 : 0,
       mark: s.mark || '',
+      // 回复途中发的、Claude 还没读到的话（读到那一刻才进对话）：手机上先显示着
+      wait: (s.merged || []).map((q) => ({ id: q.id, text: clip(q.text, 4000), files: (q.files || []).map((f) => f.name) })),
       verb: live[s.id] ? spinVerb(lv)[1] : '',
     };
   }

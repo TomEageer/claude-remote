@@ -79,7 +79,9 @@ const ic = (n, cls = '') => `<svg class="i ${cls}" viewBox="0 0 24 24">${ICONS[n
 function spark(size = 28, live = false) {
   // 和电脑端的图标是同一个圆环（外圆 : 内圆 = 0.30 : 0.135）。思考中 = 圆环一呼一吸；正在写字 = 缺一段的圆环转圈，和电脑上的动画一样
   const cls = 'spark' + (live ? ' live' + (live === 'writing' ? ' writing' : '') : '');
-  return `<svg class="${cls}" width="${size}" height="${size}" viewBox="-11 -11 22 22" fill="none" stroke="currentColor" stroke-width="5.5"><circle class="sr" r="7.25"/></svg>`;
+  // 回复中这一行会反复重画：按同一个钟对齐动画，重画时接着转，不会每次从头开始
+  const at = live ? ` style="animation-delay:-${Math.round(performance.now() % (live === 'writing' ? 1100 : 2400))}ms"` : '';
+  return `<svg class="${cls}"${at} width="${size}" height="${size}" viewBox="-11 -11 22 22" fill="none" stroke="currentColor" stroke-width="5.5"><circle class="sr" r="7.25"/></svg>`;
 }
 
 function toast(text, ms = 2400) {
@@ -413,8 +415,9 @@ setInterval(() => {
 
 function unpair(msg) {
   crStore.removeItem('crPair');
-  ['crInfo', 'crList'].forEach((k) => crStore.removeItem(k));
+  ['crInfo', 'crList', 'crChats'].forEach((k) => crStore.removeItem(k));
   info = null; sessions = []; groups = [];
+  chatCache.clear(); outbox.clear();
   pair = null;
   if (ws) { const w = ws; ws = null; w.onclose = null; w.close(); }
   if (msg) toast(msg, 3500);
@@ -571,7 +574,7 @@ function wire() {
   $('#b-model').onclick = modelSheet;
   $('#b-plantag').onclick = () => setPlan(false);
   $('#b-send').onclick = onSend;
-  $('#b-bottom').onclick = () => scrollBottom(true, true);
+  $('#b-bottom').onclick = () => { stick = true; scrollFollow(); };
   const input = $('#input');
   input.addEventListener('input', () => { autoGrow(); renderSendBtn(); renderSlash(); });
   input.addEventListener('keydown', (e) => {
@@ -579,13 +582,20 @@ function wire() {
     if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && matchMedia('(pointer: fine)').matches) { e.preventDefault(); onSend(); }
   });
   const sc = $('#scroll');
+  let lastTop = 0;
   sc.addEventListener('scroll', () => {
-    // 用户自己往上翻了就不再自动滚到底；翻回底部附近恢复
-    stick = distBottom() < 80;
+    // 用户自己往上翻了就不再自动滚到底；翻回底部附近恢复。正在自动跟随时离底部还有一段是正常的，不算
+    // 只有真的往上走了才算翻上去：新内容一下子长出一大截时，离底部也会突然变远
+    const up = sc.scrollTop < lastTop - 2;
+    lastTop = sc.scrollTop;
+    if (distBottom() < 80) stick = true;
+    else if (up && !follow.on) stick = false;
     $('#b-bottom').classList.toggle('hidden', distBottom() < 260);
   }, { passive: true });
   $('#d-set').onclick = () => settingsPage();
   $('#d-grp').onclick = () => groupNameSheet(null);
+  // 手指一碰、滚轮一动，自动跟随马上让开
+  for (const ev of ['touchstart', 'wheel']) sc.addEventListener(ev, () => { if (follow.on) { stopFollow(); stick = distBottom() < 80; } }, { passive: true });
   // 输入法开着时：在消息区往下拖、或者点一下消息区，就收起输入法
   let ky = null;
   sc.addEventListener('touchstart', (e) => { ky = document.activeElement === input ? e.touches[0].clientY : null; }, { passive: true });
@@ -817,6 +827,8 @@ function setTitle(text, tappable) {
 
 // ---------- 首页（新对话） ----------
 function goHome() {
+  keepChat();
+  stopFollow();
   view = 'home';
   current = null;
   setTimeout(renderPendingHint, 0);
@@ -850,6 +862,7 @@ function renderHome() {
   const th = $('#thread');
   nodeCache.clear();
   th.innerHTML = '';
+  th.classList.remove('enter');
   th.appendChild(box);
   $('#b-bottom').classList.add('hidden');
 }
@@ -892,25 +905,65 @@ function folderSheet() {
 }
 
 // ---------- 对话 ----------
+// 看过的对话留一份：再点进去先显示上次的内容，同时向电脑要最新的，不用对着空白等。
+// 内存里留 12 个；最近 6 个的最后几条另外存在手机上，重新打开页面也能马上看到
+const chatCache = new Map(); // sid → current
+const KEEP = ['sid', 'title', 'plan', 'pinned', 'model', 'modelLabel', 'effort', 'efforts', 'perm', 'ctx'];
+function keepChat() {
+  if (!current || !current.sid || !current.messages.length) return;
+  chatCache.delete(current.sid);
+  chatCache.set(current.sid, current);
+  while (chatCache.size > 12) chatCache.delete(chatCache.keys().next().value);
+  const out = [];
+  let size = 0;
+  for (const c of [...chatCache.values()].reverse().slice(0, 6)) {
+    const o = Object.fromEntries(KEEP.map((k) => [k, c[k]]));
+    o.messages = c.messages.slice(-8);
+    o.offset = c.offset + c.messages.length - o.messages.length;
+    const n = JSON.stringify(o).length;
+    if (n > 200000 || size + n > 600000) continue; // 太大的不存，免得把手机给网页的那点空间占满
+    size += n;
+    out.push(o);
+  }
+  try { crStore.setItem('crChats', JSON.stringify(out)); } catch (_) { crStore.removeItem('crChats'); }
+}
+function forgetChat(sid) {
+  chatCache.delete(sid);
+  if (current && current.sid === sid) current.messages = [];
+  try { crStore.setItem('crChats', JSON.stringify((cached('crChats') || []).filter((c) => c.sid !== sid))); } catch (_) {}
+}
+for (const c of (cached('crChats') || []).reverse()) if (c && c.sid && Array.isArray(c.messages)) chatCache.set(c.sid, c);
+document.addEventListener('visibilitychange', () => { if (document.hidden) keepChat(); });
+
 async function openChat(sid, keep) {
   drawer(false);
   if (!keep) stick = true;
   setTimeout(renderPendingHint, 0);
   if (!keep || !current || current.sid !== sid) {
+    const same = view === 'chat' && current && current.sid === sid;
+    keepChat();
+    stopFollow();
     view = 'chat';
     openSteps.clear();
     const s = sessions.find((x) => x.id === sid);
-    current = { sid, title: (s && s.title) || '对话', messages: [], offset: 0, running: !!(s && s.running), loading: true };
-    renderChat();
+    const old = chatCache.get(sid);
+    current = { sid, messages: [], offset: 0, ...old, title: (s && s.title) || (old && old.title) || '对话', queue: [], wait: [], running: !!(s && s.running), loading: true, think: '', act: '', verb: '', prog: null };
+    renderChat(true);
     renderComposerBar();
+    // 新的一页从右边滑进来
+    const th = $('#thread');
+    th.classList.remove('enter');
+    if (!same) { void th.offsetWidth; th.classList.add('enter'); }
   }
+  const mine = current;
   const r = await call('open', { sid });
   if (!current || current.sid !== sid) return;
   if (r.ok === false) { current.loading = false; renderChat(); toast(r.message || '打开失败'); return; }
-  Object.assign(current, { title: r.title, messages: r.messages, offset: r.offset, running: r.running, plan: r.plan, pinned: r.pinned, queue: r.queue || [], loading: false, model: r.model, modelLabel: r.modelLabel, effort: r.effort, efforts: r.efforts, perm: r.perm, ctx: r.ctx, think: r.think || '', act: r.act || '', turnAt: r.turnAt || 0, verb: r.verb || '', prog: null });
-  renderChat();
+  const fresh = mine.loading;
+  Object.assign(current, { title: r.title, messages: r.messages, offset: r.offset, running: r.running, plan: r.plan, pinned: r.pinned, queue: r.queue || [], loading: false, model: r.model, modelLabel: r.modelLabel, effort: r.effort, efforts: r.efforts, perm: r.perm, ctx: r.ctx, think: r.think || '', act: r.act || '', turnAt: r.turnAt || 0, verb: r.verb || '', wait: r.wait || [], prog: null });
+  renderChat(fresh);
   renderComposerBar();
-  scrollBottom(true);
+  keepChat();
 }
 
 // 回复中那一行的「14 秒 · ↓ 585 tokens · 仍在思考」（用时按电脑报的经过时间算，不受两边时钟不一致影响）
@@ -1006,16 +1059,75 @@ function md(text) {
   return d;
 }
 
-// 流式回复：新到的文字按帧逐步显示出来（像打字一样连续），不是一段一段地跳
-const stream = { key: '', shown: 0, el: null, text: '', raf: 0, last: 0 };
+// 流式回复：新到的文字按时间匀速放出来，每个字淡入；速度跟着积压量平缓变化，不是一截一截地跳。
+// births 记着「第几个字是什么时候出来的」，重画时按年龄接着淡入，不会重新闪一遍
+const stream = { key: '', shown: 0, el: null, text: '', raf: 0, last: 0, v: 0, births: [], cost: 0 };
+const FADE = 320;
+const calm = window.matchMedia ? matchMedia('(prefers-reduced-motion: reduce)') : { matches: false };
 function streamEl(key, text) {
-  const d = el('div', 'md');
-  if (stream.key !== key) { stream.key = key; stream.shown = Math.max(0, text.length - 40); }
-  stream.el = d;
+  if (stream.key !== key || !stream.el) {
+    const seen = stream.key === key ? stream.shown : text.length > 60 ? text.length - 40 : 0;
+    Object.assign(stream, { key, shown: seen, el: el('div', 'md'), v: 0, births: [], last: 0 });
+  }
   stream.text = text;
   stream.shown = Math.min(stream.shown, text.length);
-  d.innerHTML = DOMPurify.sanitize(marked.parse(text.slice(0, stream.shown)));
-  return d;
+  paintStream(performance.now());
+  return stream.el;
+}
+const streaming = (key) => stream.key === key && !!stream.el && stream.shown < stream.text.length;
+function paintStream(now) {
+  const t0 = performance.now();
+  const box = document.createElement('div');
+  box.innerHTML = DOMPurify.sanitize(marked.parse(stream.text.slice(0, stream.shown)));
+  // 只换有变化的段落：前面已经写完的不动
+  const a = stream.el;
+  const next = [...box.childNodes];
+  next.forEach((n, i) => {
+    const o = a.childNodes[i];
+    const src = n.nodeType === 1 ? n.outerHTML : n.nodeValue;
+    if (o && o.src === src && !o.faded) return;
+    n.src = src;
+    if (o) a.replaceChild(n, o); else a.appendChild(n);
+  });
+  while (a.childNodes.length > next.length) a.lastChild.remove();
+  const len = a.textContent.length;
+  for (const b of stream.births) b.to = Math.min(b.to, len); // 粗体、链接补全后可见的字会变少
+  const top = stream.births.length ? stream.births[stream.births.length - 1].to : stream.last ? 0 : len;
+  if (len > top) stream.births.push({ from: top, to: len, at: now });
+  stream.births = stream.births.filter((b, i, l) => now - b.at < FADE || i === l.length - 1);
+  if (!calm.matches) fadeTail(a, stream.births.filter((b) => now - b.at < FADE), now);
+  stream.cost = performance.now() - t0;
+}
+// 把最后这几批字包上淡入
+function fadeTail(root, births, now) {
+  if (!births.length) return;
+  const walk = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  const nodes = [];
+  let pos = 0;
+  for (let n = walk.nextNode(); n; n = walk.nextNode()) { const l = n.nodeValue.length; if (pos + l > births[0].from) nodes.push([n, pos]); pos += l; }
+  for (const [n, at] of nodes) {
+    const v = n.nodeValue;
+    if (!v.trim()) continue;
+    const f = document.createDocumentFragment();
+    let i = 0;
+    for (const b of births) {
+      const x = Math.max(i, b.from - at);
+      const y = Math.min(v.length, b.to - at);
+      if (y <= x) continue;
+      if (x > i) f.append(v.slice(i, x));
+      const s = el('span', 'fd');
+      s.textContent = v.slice(x, y);
+      s.style.animationDelay = -Math.round(now - b.at) + 'ms';
+      f.append(s);
+      i = y;
+    }
+    if (!i) continue;
+    if (i < v.length) f.append(v.slice(i));
+    let t = n;
+    while (t.parentNode !== root) t = t.parentNode;
+    t.faded = true;
+    if (t === n) { const w = el('span'); w.src = v; w.faded = true; w.append(f); n.replaceWith(w); } else n.replaceWith(f);
+  }
 }
 function pumpStream() {
   if (stream.raf || !stream.el) return;
@@ -1023,14 +1135,22 @@ function pumpStream() {
     stream.raf = 0;
     if (!stream.el || !stream.el.isConnected) return;
     const gap = stream.text.length - stream.shown;
-    if (gap <= 0) return;
-    if (t - stream.last >= 33) {
+    if (gap <= 0) {
+      stream.v = 0;
+      // 这一轮已经结束、字也放完了：换成正式的样子（带复制按钮、文件链接）
+      if (current && !current.running) { stream.el = null; uiVer++; renderChat(); }
+      return;
+    }
+    const dt = Math.min(100, stream.last ? t - stream.last : 33);
+    // 一帧画得越慢（很长的回复）就画得越稀，手机不发烫
+    if (!stream.last || dt >= Math.max(30, stream.cost * 3)) {
+      // 目标是大约半秒内放完积压的；对面已经说完了就快一点收尾
+      const want = Math.max(0.03, gap / (current && current.running ? 520 : 260));
+      stream.v = stream.v ? stream.v + (want - stream.v) * 0.25 : want;
       stream.last = t;
-      // 落后得越多走得越快，保证跟得上又不突兀
-      stream.shown += Math.max(2, Math.ceil(gap / 12));
-      stream.shown = Math.min(stream.shown, stream.text.length);
-      stream.el.innerHTML = DOMPurify.sanitize(marked.parse(stream.text.slice(0, stream.shown)));
-      if (stick) scrollBottom(true);
+      stream.shown = Math.min(stream.text.length, stream.shown + Math.max(1, Math.round(stream.v * dt)));
+      paintStream(performance.now());
+      if (stick) scrollFollow();
     }
     stream.raf = requestAnimationFrame(step);
   };
@@ -1041,7 +1161,29 @@ function distBottom() { const v = $('#scroll'); return v ? v.scrollHeight - v.sc
 function scrollBottom(force, smooth) {
   const v = $('#scroll');
   if (!v) return;
-  if (force || distBottom() < 140) v.scrollTo({ top: v.scrollHeight, behavior: smooth ? 'smooth' : 'auto' });
+  if (force || distBottom() < 140) { stopFollow(); v.scrollTo({ top: v.scrollHeight, behavior: smooth ? 'smooth' : 'auto' }); }
+}
+// 页面平滑地跟着新内容走：每一帧走剩下距离的一部分，内容一直在长也不会一顿一顿
+const follow = { on: false, raf: 0 };
+function stopFollow() { follow.on = false; cancelAnimationFrame(follow.raf); follow.raf = 0; }
+function scrollFollow() {
+  const v = $('#scroll');
+  if (!v || follow.on) return;
+  if (calm.matches || distBottom() > v.clientHeight * 1.5) return scrollBottom(true);
+  follow.on = true;
+  let last = performance.now();
+  let pos = v.scrollTop;
+  const step = (t) => {
+    if (!follow.on || !v.isConnected) return stopFollow();
+    const d = v.scrollHeight - v.clientHeight - pos;
+    if (d < 1) { v.scrollTop = v.scrollHeight; return stopFollow(); }
+    const k = 1 - Math.exp(-Math.max(1, Math.min(60, t - last)) / 95);
+    last = t;
+    pos += Math.max(0.5, d * k); // 自己记小数位置：有的手机只认整像素，直接读回来会走走停停
+    v.scrollTop = pos;
+    follow.raf = requestAnimationFrame(step);
+  };
+  follow.raf = requestAnimationFrame(step);
 }
 
 const TOOL_ICON = { Bash: 'terminal', Read: 'file', Write: 'file', Edit: 'pencil', MultiEdit: 'pencil', NotebookEdit: 'pencil', Glob: 'search', Grep: 'search', LS: 'folder', WebSearch: 'globe', WebFetch: 'globe', Task: 'agent', Agent: 'agent', TodoWrite: 'plan' };
@@ -1223,7 +1365,9 @@ function renderAi(m, idx, isLast) {
   const w = el('div', 'm-ai');
   let run = [];
   const flush = (bi) => { if (run.length) { w.appendChild(renderSteps(run, `${idx}:${bi}`)); run = []; } };
-  const lastText = isLast && current.running ? (m.blocks || []).map((b, bi) => (b.type === 'text' ? bi : -1)).filter((x) => x >= 0).pop() : -1;
+  // 这一轮结束了、字还没放完：接着放完再换成正式的样子，不一下子全跳出来
+  const tail = isLast && (current.running || stream.key.startsWith(`${current.sid}:${idx}:`) && streaming(stream.key));
+  const lastText = tail ? (m.blocks || []).map((b, bi) => (b.type === 'text' ? bi : -1)).filter((x) => x >= 0).pop() : -1;
   (m.blocks || []).forEach((b, bi) => {
     if (b.type === 'tool') { run.push(b); return; }
     flush(bi);
@@ -1268,12 +1412,14 @@ function renderAi(m, idx, isLast) {
 let uiVer = 0;
 let stick = true;
 const nodeCache = new Map(); // 消息序号 → { sig, node }
-function renderChat() {
+function renderChat(jump) {
   if (view !== 'chat' || !current) return;
   setTitle(current.title || '对话', true);
   const th = $('#thread');
   const keepTop = $('#scroll').scrollTop;
-  if (current.loading && !current.messages.length) { nodeCache.clear(); th.innerHTML = ''; th.appendChild(el('div', 'empty', spark(30, true))); return; }
+  settleOut();
+  const outs = outOf();
+  if (current.loading && !current.messages.length && !outs.length) { nodeCache.clear(); th.innerHTML = '<div class="skel"><i class="u"></i><i></i><i></i><i class="s"></i></div>'; return; }
   const n = current.messages.length;
   const want = [];
   if (current.offset > 0) {
@@ -1304,6 +1450,7 @@ function renderChat() {
     let c = nodeCache.get(key);
     if (!c || c.sig !== sig) {
       c = { sig, node: m.role === 'user' ? renderUser(m) : renderAi(m, idx, isLast) };
+      if (m.role === 'user' && (landed.has(key) || m.merged || jump)) c.node.classList.add('still'); // 刚才已经显示着的，换上来时不再浮一遍
       nodeCache.set(key, c);
     }
     want.push(c.node);
@@ -1313,7 +1460,7 @@ function renderChat() {
     const key = 'q:' + q.id + ':' + q.text;
     let c = nodeCache.get(key);
     if (!c) {
-      const w = el('div', 'm-user queued');
+      const w = el('div', 'm-user queued' + (landed.has('q:' + q.id) ? ' still' : ''));
       if (q.files && q.files.length) w.appendChild(el('div', 'm-files', q.files.map((f) => `<span class="fchip"><span class="fi">${ic('file')}</span><span>${esc(f)}</span></span>`).join('')));
       if (q.text) w.appendChild(userBubble(q.text));
       const bar = el('div', 'qbar', `<span>${ic('refresh')}排队中，这一轮回复完自动发出</span>`);
@@ -1335,12 +1482,40 @@ function renderChat() {
     live.add(key);
     want.push(c.node);
   }
+  // 回复途中发的，电脑收下了、Claude 还没读到
+  for (const q of current.wait || []) {
+    const key = 'w:' + q.id;
+    live.add(key);
+    let c = nodeCache.get(key);
+    if (!c) {
+      const w = renderUser({ text: q.text, files: q.files || [] });
+      w.classList.add('still');
+      w.appendChild(el('div', 'mtag', 'Claude 会在下一步读到'));
+      c = { node: w };
+      nodeCache.set(key, c);
+    }
+    want.push(c.node);
+  }
+  // 刚发出去、电脑还没收下的话，和紧跟着的「思考中」
+  for (const o of outs) {
+    live.add('o:' + o.id);
+    let c = nodeCache.get('o:' + o.id);
+    if (!c) { c = { node: renderOut(o) }; nodeCache.set('o:' + o.id, c); }
+    want.push(c.node);
+  }
+  if (waitingReply(outs)) {
+    live.add('wait');
+    let c = nodeCache.get('wait');
+    if (!c) { c = { node: el('div', 'm-ai wait', `<div class="thinking">${spark(22, true)}<span>思考中…</span></div>`) }; nodeCache.set('wait', c); }
+    want.push(c.node);
+  }
   for (const k of nodeCache.keys()) if (!live.has(k)) nodeCache.delete(k);
   // 按顺序摆好：已经在正确位置的节点不动
   want.forEach((node, i) => { if (th.children[i] !== node) th.insertBefore(node, th.children[i] || null); });
   while (th.children.length > want.length) th.lastChild.remove();
-  if (stick) scrollBottom(true);
-  else $('#scroll').scrollTop = keepTop;
+  if (!stick) $('#scroll').scrollTop = keepTop;
+  else if (jump) scrollBottom(true);
+  else scrollFollow();
   renderSendBtn();
   pumpStream();
 }
@@ -1484,9 +1659,11 @@ function onPush(m) {
     if (m.n - current.offset < current.messages.length) current.messages.length = Math.max(0, m.n - current.offset);
     if (gap || m.n - current.offset > current.messages.length) { openChat(current.sid, true); return; }
     current.running = m.running;
+    current.loading = false;
     if (m.title) current.title = m.title;
     current.plan = m.plan;
     if (m.queue) current.queue = m.queue;
+    if (m.wait) current.wait = m.wait;
     if ('perm' in m) Object.assign(current, { perm: m.perm, ctx: m.ctx, think: m.think || '', act: m.act || '', turnAt: m.turnAt || 0, verb: m.verb || '', prog: m.running ? current.prog : null });
     // 电脑上给这个对话换了模型：这边开着的也跟着变
     if (m.modelLabel) Object.assign(current, { model: m.model, modelLabel: m.modelLabel, effort: m.effort || '', efforts: m.efforts || [] });
@@ -1521,7 +1698,7 @@ const planOn = () => (view === 'chat' ? !!(current && current.plan) : newCtx.pla
 // 模型按对话各记各的：在对话里看的、改的都是这个对话的，新对话页看的是「新对话的默认」。
 // 对话的模型还没读到时显示「…」，不拿默认顶替：以前顶替过——切对话的那一下按钮上显示的是默认模型，
 // 这时点开去改，改掉的是默认（电脑上以后所有新对话都跟着变），而不是这个对话
-const inChatView = () => view === 'chat' && !!current;
+const inChatView = () => view === 'chat' && !!current && !!current.sid; // 还没建好的新对话用的就是「新对话的默认」
 const modelCtx = () => (inChatView() ? current : info);
 function renderComposerBar() {
   if (!$('#b-model')) return;
@@ -1612,28 +1789,133 @@ async function onSend() {
   if (atts.some((a) => a.status === 'uploading')) return toast('文件还在上传');
   const files = atts.filter((a) => a.status === 'done').map((a) => a.remote);
   if (!text && !files.length) return;
-  const sentAtts = atts;
+  const from = $('.cbox').getBoundingClientRect();
+  const o = { id: ++outSeq, text, atts, files, state: 'sending' };
   input.value = '';
   atts = [];
   autoGrow();
   renderAtts();
   renderSlash();
-  const args = { sid: view === 'chat' && current ? current.sid : null, text, files };
-  if (!args.sid) Object.assign(args, { serverId: newCtx.serverId, cwd: newCtx.cwd, plan: newCtx.plan });
-  const r = await call('send', args);
-  if (r.ok === false) {
-    toast(r.message || '发送失败');
-    input.value = text;
-    atts = sentAtts;
-    autoGrow();
-    renderAtts();
-    return;
+  if (!(view === 'chat' && current)) {
+    // 新对话：不等电脑建好，先进到对话里
+    keepChat();
+    o.make = { serverId: newCtx.serverId, cwd: newCtx.cwd, plan: newCtx.plan };
+    view = 'chat';
+    openSteps.clear();
+    nodeCache.clear();
+    current = { sid: null, tmp: ++outSeq, title: (text || files[0].name).replace(/\s+/g, ' ').slice(0, 30), messages: [], offset: 0, running: false, plan: newCtx.plan, queue: [] };
+    newCtx.cwd = null;
+    newCtx.plan = false;
+    renderComposerBar();
   }
-  sentAtts.forEach((a) => a.url && URL.revokeObjectURL(a.url));
-  if (r.queued) toast('已排队，这一轮回复完会自动发出');
+  o.chat = current;
+  o.base = current.offset + current.messages.length;
+  o.said = current.running;
+  outAdd(o);
   stick = true;
-  if (!args.sid && r.sid) { newCtx.cwd = null; newCtx.plan = false; await openChat(r.sid); }
-  else scrollBottom(true);
+  renderChat();
+  flyIn(o, from);
+  deliver(o);
+}
+
+// ---------- 发出去、电脑还没收下的话 ----------
+// 按下发送就显示在对话里；电脑推回来的消息里有它了，就换成正式的那条。没送到的留在原地，写明原因，可以重发
+const outbox = new Map(); // 对话编号（新对话还没有编号时用临时号）→ [{ id, text, atts, files, state, base, chat }]
+const landed = new Set();
+let outSeq = 0;
+const outKey = (c) => c.sid || 'new' + c.tmp;
+const outOf = () => (current && outbox.get(outKey(current))) || [];
+function outAdd(o) { const k = outKey(o.chat); if (!outbox.has(k)) outbox.set(k, []); outbox.get(k).push(o); }
+function outDrop(o) { for (const [k, l] of outbox) { const r = l.filter((x) => x !== o); if (r.length) outbox.set(k, r); else outbox.delete(k); } }
+const inOut = (o) => [...outbox.values()].some((l) => l.includes(o));
+function settleOut() {
+  const used = new Set();
+  for (const o of outOf()) {
+    const at = current.messages.findIndex((m, k) => m.role === 'user' && current.offset + k >= o.base && !used.has(k) && String(m.text || '').trim() === o.text);
+    const q = [...(current.queue || []), ...(current.wait || [])].some((x) => String(x.text || '').trim() === o.text && !used.has(x.id) && used.add(x.id) && landed.add('q:' + x.id));
+    if (at < 0 && !q) continue;
+    if (at >= 0) { used.add(at); landed.add(`${current.sid}:${current.offset + at}`); }
+    outDrop(o);
+    if (!q && !o.said) { current.expect = Date.now() + 6000; setTimeout(() => renderChat(), 6100); } // 电脑收下了，到它开始回复之间还有一小会儿：「思考中」别闪没
+  }
+  if (current.running) current.expect = 0;
+}
+function waitingReply(outs) {
+  if (current.running) return false;
+  if (outs.some((o) => o.state !== 'fail' && !o.said)) return true;
+  const last = current.messages[current.messages.length - 1];
+  return (current.expect || 0) > Date.now() && !!last && last.role === 'user';
+}
+function renderOut(o) {
+  const w = renderUser({ text: o.text, files: o.atts.map((a) => ({ name: a.name, thumb: a.url || '' })) });
+  w.classList.add('out');
+  const st = el('div', 'ost');
+  if (o.state === 'fail') {
+    w.classList.add('fail');
+    st.innerHTML = `<span>${esc(o.why || '没发出去')}</span>`;
+    const again = el('button', '', '重发');
+    again.onclick = () => { o.state = 'sending'; o.base = Math.min(o.base, current.offset + current.messages.length); repaintOut(o); deliver(o); };
+    const back = el('button', '', '放回输入框');
+    back.onclick = () => {
+      outDrop(o);
+      const input = $('#input');
+      input.value = [o.text, input.value].filter((x) => x.trim()).join('\n');
+      atts = [...o.atts, ...atts];
+      if (o.chat === current && !current.sid && !outOf().length) { if (o.make) Object.assign(newCtx, o.make); goHome(); if (o.make) { newCtx.plan = o.make.plan; renderComposerBar(); } } else renderChat();
+      autoGrow(); renderAtts(); renderSendBtn();
+    };
+    st.append(again, back);
+  } else st.textContent = '发送中';
+  w.appendChild(st);
+  return w;
+}
+function repaintOut(o) {
+  nodeCache.delete('o:' + o.id);
+  if (view === 'chat' && current && outKey(o.chat) === outKey(current)) renderChat();
+}
+// 气泡从输入框的位置升到它在对话里的位置
+function flyIn(o, from) {
+  const c = nodeCache.get('o:' + o.id);
+  if (!c || calm.matches || !c.node.animate) return;
+  scrollBottom(true);
+  const b = c.node.querySelector('.bubble') || c.node;
+  const to = b.getBoundingClientRect();
+  b.animate([{ transform: `translate(${Math.min(0, from.left + 14 - to.left)}px, ${Math.max(0, from.top - to.top)}px)`, opacity: 0.5 }, { opacity: 1, offset: 0.4 }, { transform: 'none', opacity: 1 }], { duration: 420, easing: 'cubic-bezier(.2, .85, .25, 1)' });
+}
+async function deliver(o) {
+  const c = o.chat;
+  // 新对话的第一句还在路上又发了第二句：等第一句把对话建好，别建出两个对话
+  if (!c.sid && !o.make) {
+    await c.making;
+    if (!c.sid) return outFail(o, '前一条没发出去');
+  }
+  const p = call('send', c.sid ? { sid: c.sid, text: o.text, files: o.files } : { sid: null, text: o.text, files: o.files, ...o.make });
+  if (!c.sid) c.making = p.then((r) => { if (r.ok !== false && r.sid) { const l = outbox.get(outKey(c)); outbox.delete(outKey(c)); c.sid = r.sid; if (l) outbox.set(r.sid, l); } });
+  const r = await p;
+  if (r.ok === false) return outFail(o, r.message);
+  await c.making;
+  o.state = 'sent';
+  if (r.queued) toast('已排队，这一轮回复完会自动发出');
+  const node = nodeCache.get('o:' + o.id);
+  if (node) node.node.classList.add('sent');
+  const here = () => view === 'chat' && current && current.sid === c.sid;
+  if (o.make && here()) openChat(c.sid, true);
+  // 正常情况下电脑马上就会把这句推回来；过了几秒还没有（斜杠命令不一定留下一条消息、或者推送丢了），就重新要一遍
+  const check = async () => {
+    if (!inOut(o)) return;
+    // 旧版电脑不会告诉手机「收下了、等 Claude 读」：这一轮没结束就先留着
+    if (o.said && here() && current.running) { setTimeout(check, 3000); return; }
+    if (here()) await openChat(c.sid, true);
+    outDrop(o);
+    if (here()) renderChat();
+  };
+  setTimeout(check, 5000);
+}
+function outFail(o, why) {
+  if (!inOut(o)) return; // 其实已经送到了，只是回话丢了
+  o.state = 'fail';
+  o.why = why || '没发出去';
+  repaintOut(o);
 }
 
 // 斜杠命令：输入 / 时列出 Claude Code 的命令和 Skill
@@ -1883,6 +2165,7 @@ function sessionActions(s, { onRenamed } = {}) {
         if (r.ok === false) return toast(r.message);
         closeSheet();
         toast('已删除');
+        forgetChat(s.id);
         if (current && current.sid === s.id) goHome();
         loadList();
       };

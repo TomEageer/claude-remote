@@ -730,3 +730,20 @@ button.step:active { background: var(--bubble); }
   :root[data-ui="slate"] .top .ib:hover { background: var(--bubble); }
 }
 @keyframes pop { from { transform: scale(.96); opacity: 0; } }
+
+/* 手感：自己的话立刻出现、文字淡入、进对话滑入 */
+.m-user.still { animation: none; }
+.m-user.out { animation: none; position: relative; }
+.ost { position: absolute; right: 6px; top: 100%; font-size: 11px; line-height: 15px; color: var(--text-3); animation: view-in .3s ease .5s both; transition: opacity .25s; }
+.m-user.out.sent .ost { opacity: 0; animation: none; }
+.m-user.out.fail .ost { position: static; display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 4px 14px; margin-top: 6px; max-width: 85%; font-size: 13px; line-height: 1.5; color: var(--danger); animation: none; }
+.m-user.out.fail .ost button { color: var(--accent); font-size: 13px; padding: 6px 0; }
+.m-ai.wait { animation: wait-in .35s cubic-bezier(.2, .8, .2, 1) .14s both; }
+@keyframes wait-in { from { opacity: 0; transform: translateY(8px); } }
+.md .fd { animation: view-in .32s ease-out both; }
+.thread.enter { animation: page-in .36s cubic-bezier(.32, .72, 0, 1); }
+@keyframes page-in { from { opacity: 0; transform: translateX(44px); } }
+.skel { padding-top: 18px; animation: view-in .3s ease .12s both; }
+.skel i { display: block; height: 14px; width: 92%; margin: 12px 0; border-radius: 7px; background: var(--bubble); animation: pulse 1.6s ease-in-out infinite; }
+.skel i.u { width: 46%; height: 40px; margin: 0 0 26px auto; border-radius: 20px; } .skel i.s { width: 58%; }
+@media (prefers-reduced-motion: reduce) { .m-ai.wait, .md .fd, .thread.enter, .skel, .skel i { animation: none; } }
