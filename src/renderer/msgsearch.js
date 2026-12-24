@@ -1,8 +1,8 @@
-/* global $, el, esc, data, findSession, openSession, ensureMsgRendered, chatFind, quoteLinks, sessionOnCurrentServer */
+/* global msgStore, api, $, el, esc, data, findSession, openSession, ensureMsgRendered, chatFind, quoteLinks, sessionOnCurrentServer */
 'use strict';
 
 // 侧栏搜索框：除了对话标题，也搜所有对话里的消息文字（只搜你说的话和 Claude 回复的文字，不搜工具输出、思考过程）。
-// 不建数据库：对话本来就都在内存里，这里只是第一次搜索时把每个对话的文字抽出来转成小写放一份（实测约 9 百万字、32 毫秒），
+// 不建数据库：第一次搜索时把每个对话的文字抽出来放一份。没读进内存的对话由后台线程从硬盘上抽，边抽边出结果，
 // 之后每次搜索就是在这份文字里找子串（几毫秒）。抽取按时间片分段做，电脑再慢也不会卡住界面；搜索框清空半分钟后释放这份缓存
 const msgSearch = {
   cache: new Map(), // 对话 id -> { sig, items: [{ i: 第几条消息, lc: 小写文字 }] }
@@ -18,26 +18,31 @@ const msgSearch = {
   },
   // 对话变了（来了新消息、回复在更新）才重抽这一个
   sig(s) {
-    const n = s.messages.length;
-    const m = s.messages[n - 1];
+    const ms = msgStore.peek(s);
+    if (!ms) return 'disk|' + (s.updatedAt || 0);
+    const n = ms.length;
+    const m = ms[n - 1];
     return n + '|' + (m ? this.textOf(m).length : 0) + '|' + (s.updatedAt || 0);
   },
   sessions() {
     return data.sessions
-      .filter((s) => !s.history && Array.isArray(s.messages) && s.messages.length && (typeof sessionOnCurrentServer !== 'function' || sessionOnCurrentServer(s)))
+      .filter((s) => !s.history && (typeof sessionOnCurrentServer !== 'function' || sessionOnCurrentServer(s)))
       .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
   },
 
-  async ensure(list, seq) {
+  async ensure(list, seq, onPart) {
     let t = performance.now();
+    const disk = [];
     for (const s of list) {
       const sig = this.sig(s);
       const c = this.cache.get(s.id);
       if (c && c.sig === sig) continue;
+      const ms = msgStore.peek(s);
+      if (!ms) { disk.push([s.id, sig]); continue; }
       const items = [];
-      for (let i = 0; i < s.messages.length; i++) {
-        const x = this.textOf(s.messages[i]);
-        if (x) items.push({ i, lc: x.toLowerCase() });
+      for (let i = 0; i < ms.length; i++) {
+        const x = this.textOf(ms[i]);
+        if (x) items.push({ i, t: x, lc: x.toLowerCase() });
       }
       this.cache.set(s.id, { sig, items });
       if (performance.now() - t > 8) {
@@ -46,13 +51,21 @@ const msgSearch = {
         t = performance.now();
       }
     }
+    for (let k = 0; k < disk.length; k += 10) {
+      const part = disk.slice(k, k + 10);
+      const r = await api.messageTexts(part.map((x) => x[0]));
+      for (const [id, sig] of part) this.cache.set(id, { sig, items: (r[id] || []).map((x) => ({ i: x.i, t: x.t, lc: x.t.toLowerCase() })) });
+      if (seq !== this.seq) return false;
+      if (onPart) onPart();
+    }
+    if (!this.last) { clearTimeout(this.freeTimer); this.freeTimer = setTimeout(() => this.cache.clear(), 30000); } // 手机上搜的：没有搜索框可清空，用完自己放掉
     const ids = new Set(data.sessions.map((s) => s.id));
     for (const id of this.cache.keys()) if (!ids.has(id)) this.cache.delete(id);
     return true;
   },
 
   snippet(s, idx, q) {
-    const orig = this.textOf(s.messages[idx]);
+    const orig = ((this.cache.get(s.id) || { items: [] }).items.find((x) => x.i === idx) || { t: '' }).t;
     const low = orig.toLowerCase();
     const text = low.length === orig.length ? orig : low;
     const p = low.indexOf(q);
@@ -68,7 +81,12 @@ const msgSearch = {
     this.last = { q, hits: null, more: 0, building: true };
     this.paint();
     const list = this.sessions();
-    if (!(await this.ensure(list, seq)) || seq !== this.seq) return;
+    let shown = 0;
+    const part = () => { if (Date.now() - shown > 300) { shown = Date.now(); this.collect(list, q, true); } };
+    if (!(await this.ensure(list, seq, part)) || seq !== this.seq) return;
+    this.collect(list, q, false);
+  },
+  collect(list, q, building) {
     const hits = [];
     let more = 0;
     for (const s of list) {
@@ -81,7 +99,7 @@ const msgSearch = {
       if (hits.length < 40) hits.push({ sid: s.id, title: s.title || '新对话', n, idx, snip: this.snippet(s, idx, q) });
       else more++;
     }
-    this.last = { q, hits, more, building: false };
+    this.last = { q, hits, more, building };
     this.paint();
   },
 
@@ -109,9 +127,9 @@ const msgSearch = {
     const L = this.last;
     box.innerHTML = '';
     if (!L) return;
-    if (L.building) { box.appendChild(el('div', 'hits-head', '正在搜索消息内容…')); return; }
+    if (L.building && !(L.hits && L.hits.length)) { box.appendChild(el('div', 'hits-head', '正在搜索消息内容…')); return; }
     if (!L.hits.length) { box.appendChild(el('div', 'hits-head', '消息内容里没有找到')); return; }
-    box.appendChild(el('div', 'hits-head', `消息内容里找到 ${L.hits.length + L.more} 个对话`));
+    box.appendChild(el('div', 'hits-head', `消息内容里找到 ${L.hits.length + L.more} 个对话${L.building ? '，还在搜…' : ''}`));
     for (const h of L.hits) {
       const it = el('div', 'item hit', `<div class="hit-top"><span class="iname">${esc(h.title)}</span><span class="hit-n">${h.n} 条</span></div><div class="hit-snip">${h.snip}</div>`);
       it.onclick = () => this.open(h, L.q);
@@ -124,7 +142,12 @@ const msgSearch = {
   open(h, q) {
     openSession(h.sid);
     const go = () => {
-      const n = ensureMsgRendered(h.idx);
+      // 打开时可能清掉了几条内部记录，位置会错开：按内容再对一次
+      const s = findSession(h.sid);
+      const has = (m) => !!m && this.textOf(m).toLowerCase().includes(q);
+      let idx = h.idx;
+      if (s && !has(s.messages[idx])) for (let i = s.messages.length - 1; i >= 0; i--) if (has(s.messages[i])) { idx = i; break; }
+      const n = ensureMsgRendered(idx);
       if (n) { n.scrollIntoView({ block: 'center' }); quoteLinks.flash(n.querySelector('.bubble') || n); }
       chatFind.show(q);
     };

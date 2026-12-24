@@ -3,6 +3,10 @@
 ## 1.10.5 — 2026-12-24
 
 ### Fixes · 修复
+- Conversations are loaded from disk only when opened, and released again after a few idle minutes. Before, every conversation was read into memory at launch, which with a long history could crash the window and leave it blank. Large conversations are no longer rewritten in full every 2 seconds while Claude replies; searching reads files in the background
+  对话内容改成打开时才从硬盘读，闲置几分钟后放掉。以前一启动就把所有对话全读进内存，历史多了会把界面撑崩、窗口变白。回复过程中也不再每 2 秒把整个大对话重写一遍；搜索改在后台读
+- If the window crashes anyway, it reopens by itself, and a reply in progress is fetched back from the server
+  界面万一还是崩了，会自动重新打开，当时正在进行的回复会从服务器取回来
 - Fixed the app occasionally freezing right at launch on Mac: starting the double-tap Option listener could lock up the whole app if a helper process happened to finish at that instant
   修复 Mac 上打开软件时偶尔整个卡死：启动「双击 Option」监听的那一瞬间如果正好有子进程结束，软件会锁死
 - When the connection to the server drops mid-reply, the app no longer says "Claude exited abnormally (code undefined)". Claude keeps working on the server; the app now watches it and pulls the rest of the reply back automatically. Messages sent meanwhile are queued and go out when that turn finishes

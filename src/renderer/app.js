@@ -42,21 +42,33 @@ function save(sid) {
   clearTimeout(saveTimer);
   saveTimer = setTimeout(flushSave, Math.max(0, Math.min(400, saveWaitFrom + 2000 - Date.now())));
 }
-function savePayload() {
+// 正在回复的大对话不每 2 秒整份重写：越大隔得越久（1 MB 1 秒，最多 15 秒）。多了一条消息、回复结束时照常马上存
+const saveGap = (bytes) => Math.min(15000, bytes / 1000);
+function savePayload(all) {
   const msgs = {};
+  let later = 0;
+  const keep = [];
   const sessions = data.sessions.map((x) => {
-    const m = x.messages || [];
+    const rest = {};
+    for (const k of Object.keys(x)) if (k !== 'messages') rest[k] = x[k]; // 不能用展开：会把没读的消息读进来
+    const m = msgStore.peek(x);
+    if (!m) return rest; // 没读进来的：硬盘上那份就是最新的，不碰
     const last = m[m.length - 1];
     const shape = savedShape.get(x.id);
     if (dirtySids.has(x.id) || !shape || shape.arr !== m || shape.len !== m.length || shape.last !== last) {
       // 在这边转成 JSON 再编码成 UTF-8 字节交给主进程：比跨进程复制整个消息数组快好几倍，主进程也不用再编码，写出的内容不变
+      const wait = !all && live[x.id] && shape && shape.arr === m && shape.len === m.length && shape.last === last ? shape.at + saveGap(shape.bytes) - Date.now() : 0;
+      if (wait > 0) { keep.push(x.id); later = later ? Math.min(later, wait) : wait; return rest; }
+      if (!m.length && msgStore.st.has(x) && msgStore.st.get(x).bad) return rest; // 文件没读出来：别拿空的盖掉它
       msgs[x.id] = new TextEncoder().encode(JSON.stringify(m));
-      savedShape.set(x.id, { arr: m, len: m.length, last });
+      savedShape.set(x.id, { arr: m, len: m.length, last, bytes: msgs[x.id].length, at: Date.now() });
     }
-    const { messages, ...rest } = x;
+    msgStore.wrap(x);
     return rest;
   });
   dirtySids.clear();
+  for (const id of keep) dirtySids.add(id);
+  if (later && !saveTimer) { saveWaitFrom = Date.now(); saveTimer = setTimeout(flushSave, later); }
   return { meta: { ...data, sessions }, msgs, ids: data.sessions.map((x) => x.id) };
 }
 function flushSave() {
@@ -68,7 +80,7 @@ window.addEventListener('beforeunload', () => {
   if (!saveTimer && !dirtySids.size) return;
   clearTimeout(saveTimer);
   saveTimer = null;
-  api.saveDataSync(savePayload());
+  api.saveDataSync(savePayload(true));
 });
 
 function toast(text, ms = 2600) {
@@ -3671,6 +3683,9 @@ document.addEventListener('DOMContentLoaded', async function init() {
   if (api.platform === 'darwin') document.body.classList.add('mac');
   hydrateIcons();
   data = await api.loadData();
+  const crashedRuns = data.crashedRuns || [];
+  delete data.crashedRuns;
+  for (const s of data.sessions) { if (Array.isArray(s.messages)) msgStore.tidy(s); else msgStore.wrap(s); }
   data.ui = data.ui || {};
   // 一次性：新对话默认模型和子代理模型改成默认带 1M 上下文（之后用户自己取消勾选的不再改回去）
   if (!data.settings.model1mDefault) {
@@ -3698,14 +3713,18 @@ document.addEventListener('DOMContentLoaded', async function init() {
     save();
   }
   // 没记模型的老对话按各自上一轮实际用的模型定下来（每次启动都看一眼，没有要整理的就什么都不做）
-  try { for (const s of data.sessions || []) if (typeof dropPhantoms === 'function' && dropPhantoms(s)) save(s.id); } catch (e) { console.error('清理内部记录失败', e); }
   try { if (migrateSessionModels()) save(); } catch (e) { console.error('整理对话模型失败', e); }
-  // 上次异常退出时还在"回复中"的工具，标记为结束
-  for (const s of data.sessions) {
-    for (const m of s.messages) {
-      if (m.role === 'assistant') m.blocks.forEach((b) => { if (b.type === 'tool' && b.status === 'running') b.status = 'err'; if (b.perm && b.perm.state === 'pending') b.perm.state = 'expired'; });
-    }
+  // 界面崩了重新打开的：当时正在回复的对话按断线处理，从服务器取回这一轮
+  for (const c of crashedRuns) {
+    const s = findSession(c.sid);
+    if (!s || !s.claudeId) continue;
+    let m = s.messages[s.messages.length - 1];
+    if (!m || m.role !== 'assistant') s.messages.push((m = { role: 'assistant', blocks: [], ts: Date.now() }));
+    m.lost = true; m.lostPid = c.pid;
+    save(s.id);
+    setTimeout(() => { if (lostMsg(s) && !live[s.id]) recoverLost(s); }, 1000);
   }
+  if (crashedRuns.length) setTimeout(() => toast('界面刚才出错重新打开了，正在回复的对话会从服务器取回来', 6000), 1500);
   const recent = [...data.sessions].sort((a, b) => b.updatedAt - a.updatedAt)[0];
   currentId = recent ? recent.id : null;
   useDraftFor(currentId);

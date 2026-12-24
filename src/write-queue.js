@@ -28,8 +28,14 @@ class WriteQueue {
 
   st(file) {
     let s = this.files.get(file);
-    if (!s) this.files.set(file, (s = { pending: undefined, has: false, gen: 0, onDisk: 0, running: null, error: null }));
+    if (!s) this.files.set(file, (s = { pending: undefined, has: false, gen: 0, onDisk: 0, running: null, error: null, held: undefined }));
     return s;
+  }
+
+  // 还没落到盘上的内容（排队的、正在写的、写失败的）；都写好了返回 undefined。刚存完马上又要读时用，免得读到旧的
+  unsaved(file) {
+    const s = this.files.get(file);
+    return s ? (s.has ? s.pending : s.held) : undefined;
   }
 
   // 后台写（content 为 null 是删除）；返回这条队列清空时完成的 Promise
@@ -50,6 +56,7 @@ class WriteQueue {
       const gen = s.gen;
       s.pending = undefined;
       s.has = false;
+      s.held = content;
       try {
         if (content === null) {
           // 删除很快，同步做：先看盘上有没有更新的版本、再删，中间不留空当（否则关窗时刚同步写好的新内容可能被删掉）
@@ -74,6 +81,7 @@ class WriteQueue {
           }
         }
         s.error = null;
+        s.held = undefined;
       } catch (e) {
         s.error = e;
         console.error('存盘失败', file, e.message);
@@ -87,10 +95,12 @@ class WriteQueue {
     const s = this.st(file);
     s.pending = undefined;
     s.has = false;
+    s.held = content;
     const gen = ++s.gen;
     if (content === null) {
       try { fs.unlinkSync(file); } catch (e) { if (e.code !== 'ENOENT') throw e; }
       s.onDisk = gen;
+      s.held = undefined;
       return;
     }
     const tmp = tmpName(file);
@@ -103,6 +113,7 @@ class WriteQueue {
         }
       }
       s.onDisk = gen;
+      s.held = undefined;
     } finally {
       try { fs.unlinkSync(tmp); } catch (_) {}
     }

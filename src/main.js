@@ -5,6 +5,7 @@ const os = require('os');
 const { Remote } = require('./ssh');
 const { LocalHost } = require('./localhost');
 const { spawn } = require('child_process');
+const { Worker } = require('worker_threads');
 const setup = require('./setup');
 const { pathToFileURL } = require('url');
 const crypto = require('crypto');
@@ -190,15 +191,30 @@ function loadData() {
   data.settings = { ...DEFAULT_SETTINGS, ...(data.settings || {}) };
   data.groups = data.groups || [];
   data.sessions = data.sessions || [];
-  for (const s of data.sessions) {
-    if (Array.isArray(s.messages)) continue;
-    try {
-      s.messages = SESS_ID_RE.test(s.id) ? JSON.parse(fs.readFileSync(path.join(sessDir(), s.id + '.json'), 'utf8')) : [];
-    } catch (_) {
-      s.messages = [];
-    }
+  return data; // 消息不在这里读：界面用到哪个对话再要哪个（见 renderer/msgstore.js）
+}
+// 读一个对话的消息：{ bytes } / {}（没有这个文件）/ { error }
+function readMessages(sid) {
+  if (!SESS_ID_RE.test(String(sid))) return {};
+  const file = path.join(sessDir(), sid + '.json');
+  const w = writeQueue.unsaved(file);
+  if (w !== undefined) return w === null ? {} : { bytes: Buffer.from(w) };
+  try { return { bytes: fs.readFileSync(file) }; } catch (e) { return e.code === 'ENOENT' ? {} : { error: e.message }; }
+}
+// 搜索要的文字：在单独的线程里抽，闲 30 秒就关掉
+let textWorker = null;
+let textSeq = 0;
+const textJobs = new Map();
+function messageTexts(sids) {
+  const files = (Array.isArray(sids) ? sids : []).filter((x) => SESS_ID_RE.test(String(x))).map((x) => [x, path.join(sessDir(), x + '.json')]);
+  if (!textWorker) {
+    const w = (textWorker = new Worker(path.join(__dirname, 'msg-text-worker.js')));
+    const fail = () => { if (textWorker === w) textWorker = null; for (const [k, j] of textJobs) if (j.w === w) { textJobs.delete(k); j.done({}); } };
+    w.on('message', ({ id, out }) => { const j = textJobs.get(id); textJobs.delete(id); if (j) j.done(out); clearTimeout(w.idle); w.idle = setTimeout(() => { if (!textJobs.size) w.terminate(); }, 30000); });
+    w.on('error', (e) => { console.error('搜索线程出错', e.message); fail(); });
+    w.on('exit', fail);
   }
-  return data;
+  return new Promise((done) => { textJobs.set(++textSeq, { done, w: textWorker }); textWorker.postMessage({ id: textSeq, files }); });
 }
 
 // 平时存盘在后台写，不卡主线程；关窗口时同步写完再走（见 write-queue.js）
@@ -309,8 +325,34 @@ function createWindow() {
   });
   // 主窗口关了，快速输入的小窗口也一起关掉：不然它（平时只是藏起来）会让软件以为还有窗口开着、不退出，主窗口再也打不开
   win.on('closed', () => quick.closeWindow());
+  win.webContents.on('render-process-gone', onRendererGone);
   if (SELFTEST) win.webContents.once('did-finish-load', () => require(SELFTEST)(win, app));
   if (process.env.CR_DEVTOOLS) win.webContents.openDevTools({ mode: 'detach' });
+}
+
+// 界面进程崩了（比如内存不够）：自动重新打开，不让窗口一直白着。当时正在回复的对话按「断线」处理：
+// 这边不再往界面送，关掉输入让服务器上的 Claude 把这一轮做完，界面重开后从服务器的记录里取回来
+const crashedRuns = [];
+const crashAt = [];
+function onRendererGone(_e, d) {
+  if (quitting || !win || win.isDestroyed() || d.reason === 'clean-exit') return;
+  logError('render-process-gone', new Error(`界面进程退出：${d.reason}（${d.exitCode}）`));
+  for (const [sid, run] of runs) {
+    run.orphan = true;
+    crashedRuns.push({ sid, pid: run.pid || 0 });
+    if (run.cancelClose) run.cancelClose();
+    run.inputClosed = true;
+    try { run.stream.end(); } catch (_) {}
+  }
+  // 终端视图跟着界面没了：关掉，不然那个对话会一直算「终端里开着」，发不了消息
+  for (const [id, st] of tmuxTerms) { tmuxTerms.delete(id); try { st.end(); } catch (_) {} try { st.close(); } catch (_) {} try { st.cleanup(); } catch (_) {} }
+  claudeTermOf.clear();
+  const now = Date.now();
+  while (crashAt.length && now - crashAt[0] > 5 * 60 * 1000) crashAt.shift();
+  crashAt.push(now);
+  const reload = () => { if (win && !win.isDestroyed()) win.reload(); };
+  if (crashAt.length <= 3) return setTimeout(reload, 300);
+  dialog.showMessageBox({ type: 'error', message: '界面连续出错', detail: '5 分钟里崩了好几次，已经停止自动重开。对话都已存好。', buttons: ['再试一次', '退出'], cancelId: 1 }).then((r) => { if (r.response === 0) { crashAt.length = 0; reload(); } else { quitting = true; app.quit(); } });
 }
 
 function send(channel, payload) {
@@ -440,7 +482,7 @@ async function runClaude({ sessionId, claudeId, isNew, fork, prompt, model, effo
   };
   run.cancelClose = () => { clearTimeout(run.closeTimer); run.closeTimer = null; };
   runs.set(sessionId, run);
-  const emit = (ev) => send('claude:event', { sessionId, ev });
+  const emit = (ev) => { if (!run.orphan) send('claude:event', { sessionId, ev }); };
   // 这一轮输出了多少 token（和终端的算法一样：思考用 Claude 报的估算，文字和操作按字符数 ÷ 4，写完一条换成真实数）。最多每 150 毫秒报一次
   const tk = { kept: 0, cur: 0, at: 0, timer: null };
   const countTok = (op, n) => {
@@ -951,9 +993,14 @@ async function stopTask({ sessionId, taskId, claudeId }) {
 ipcMain.handle('data:load', () => {
   const data = loadData();
   remote.configure(data.settings);
+  data.crashedRuns = crashedRuns.splice(0); // 界面崩了重新打开的：当时正在回复的对话，界面去服务器上取回来
   return data;
 });
 ipcMain.handle('data:save', (_e, data) => { saveData(data); });
+ipcMain.on('data:messages', (e, sid) => { e.returnValue = readMessages(sid); });
+// 内容坏了的文件：先另存一份，之后在这个对话里接着聊才不会把它盖掉
+ipcMain.on('data:keep-broken', (_e, sid) => { if (SESS_ID_RE.test(String(sid))) { const f = path.join(sessDir(), sid + '.json'); try { fs.copyFileSync(f, f + '.broken'); } catch (_) {} } });
+ipcMain.handle('data:texts', (_e, sids) => messageTexts(sids));
 // 远程控制开着时：不让系统自动睡眠、不让 macOS 把软件挂起（屏幕照样会关）——睡着了手机就连不上这台电脑
 let awakeId = null;
 ipcMain.on('power:keep-awake', (_e, on) => {
