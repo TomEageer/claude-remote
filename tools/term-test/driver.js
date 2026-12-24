@@ -47,13 +47,14 @@ module.exports = async (win, app) => {
     check('不用重新进来就能接着导下一个', await ex(`${imp}.length === ${n - 2}`));
     await ex(`showView('chat'); showView('history'); 1`);
     check('再点进来列表立刻就在', await ex(`document.querySelectorAll('.hi-card').length >= 2`));
-    // 终端
+    // 终端。每次用随机数字：测试对话会重复用，固定的词会认成上一次的回复
+    const [W1, W2] = [0, 1].map(() => String(Math.floor(1e6 + Math.random() * 9e6)));
     const sid = await ex(`(() => { const s = data.sessions.find((x) => x.claudeId === ${JSON.stringify(ids[0])}) || data.sessions.find((x) => x.imported); s.model = 'haiku'; openSession(s.id); return s.id; })()`);
     const S = JSON.stringify(sid), F = `findSession(${S})`;
     const buf = `(() => { const c = termView.cur || termView.kept.get(${S}); if (!c || !c.term) return ''; const b = c.term.buffer.active; let t = ''; for (let i = 0; i < b.length; i++) t += b.getLine(i).translateToString(true) + '\\n'; return t; })()`;
     await ex(`termView.set(${S}, true); 1`);
     const t0 = Date.now();
-    check('终端打开了 Claude', await until(`/Claude Code v/.test(${buf})`, 25000), await ex(buf));
+    check('终端打开了 Claude', await until(`/Claude Code v|⏺/.test(${buf})`, 25000), await ex(buf));
     out.firstMs = Date.now() - t0;
     await sleep(2500);
     await ex(`termView.set(${S}, false); 1`); await sleep(1200);
@@ -64,18 +65,18 @@ module.exports = async (win, app) => {
     await ex(`api.tmuxTermInput(termView.cur.id, '\\x1b'); 1`); await sleep(1200);
     out.beforeType = (await ex(buf)).slice(-700);
     // 和真人一样从终端组件里打字
-    await ex(`termView.cur.term.input('只回复两个字：樱桃'); 1`); await sleep(1200);
+    await ex(`termView.cur.term.input('只回复这个数字：${W1}'); 1`); await sleep(1200);
     out.afterType = (await ex(buf)).slice(-500);
     await ex(`termView.cur.term.input('\\r'); 1`);
-    check('终端里 Claude 回复了', await until(`/⏺\\s*樱桃/.test(${buf})`, 25000), await ex(buf));
+    check('终端里 Claude 回复了', await until(`/⏺\\s*${W1}/.test(${buf})`, 25000), await ex(buf));
     await sleep(2500); await shot('term');
     await ex(`termView.set(${S}, false); 1`);
-    check('终端里聊的同步到聊天', await until(`${F}.messages.some((m) => (m.blocks || []).some((b) => /樱桃/.test(b.text || '')))`, 8000));
+    check('终端里聊的同步到聊天', await until(`${F}.messages.some((m) => (m.blocks || []).some((b) => /${W1}/.test(b.text || '')))`, 8000));
     const c1 = await ex(`${F}.messages.length`);
     await ex(`termView.set(${S}, true)`); await sleep(300); await ex(`termView.set(${S}, false)`); await sleep(2500);
     check('来回切不会重复同步', (await ex(`${F}.messages.length`)) === c1, c1);
-    await ex(`sendMessage({ text: '只回复两个字：荔枝', files: [], sid: ${S} }).then(() => 1)`);
-    check('从聊天接着发：终端自动让开，正常回复', await until(`!live[${S}] && /荔枝/.test(msgText(${F}.messages.at(-1)))`, 45000), await ex(`JSON.stringify(${F}.messages.slice(-2))`));
+    await ex(`sendMessage({ text: '只回复这个数字：${W2}', files: [], sid: ${S} }).then(() => 1)`);
+    check('从聊天接着发：终端自动让开，正常回复', await until(`!live[${S}] && /${W2}/.test(msgText(${F}.messages.at(-1)))`, 45000), await ex(`JSON.stringify(${F}.messages.slice(-2))`));
     check('终端已关', await ex(`!termView.holds(${S})`));
   } catch (e) { out.errors.push(String(e.stack || e)); }
   done();

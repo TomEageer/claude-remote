@@ -109,7 +109,10 @@ function hookFail(msg) {
 }
 function onHook(m) {
   if (m === 'tap') { if (cfg.mode === 'double') toggle(); }
-  else if (m === 'ready') clearTimeout(hookTimer);
+  else if (m === 'ready') {
+    clearTimeout(hookTimer);
+    if (cfg.mode === 'double' && !status.ok) { status = { ok: true, message: `已生效：双击 ${KEY_NAME[cfg.key]}` }; send('quick:status', status); } // 起得慢，刚才报过失败
+  }
   else if (m && m.error) hookFail(m.error);
 }
 function startHook() {
@@ -121,7 +124,7 @@ function startHook() {
     w.on('error', (e) => { hook = null; hookFail(e.message); });
     hook = (key) => w.postMessage({ key });
   } else if (!hook) hook = require('./quick-hook').create(process.resourcesPath || '', onHook);
-  hookTimer = setTimeout(() => hookFail('没有响应，重开软件再试'), 5000);
+  hookTimer = setTimeout(() => hookFail('没有响应，重开软件再试'), 10000);
   hook(cfg.key);
 }
 function stopHook() {
